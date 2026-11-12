@@ -101,6 +101,8 @@ For the `FFTOpenPoissonSolver`, one can also choose the algorithm type:
 |---|---|---|
 | `FFTOpenPoissonSolver` | `algorithm` | `HOCKNEY`, `VICO`, `BIHARMONIC`, or `DCT_VICO`. |
 | `FFTOpenPoissonSolver` | `greens_function` | `STANDARD` or `INTEGRATED`; only used by `HOCKNEY`. |
+| `FFTOpenPoissonSolver` | `repeat_count` | Number $K \ge 0$ of bunch copies on each side; `0` (default) disables them. 3D `HOCKNEY` only, see @sec-repeated-bunch-trains. |
+| `FFTOpenPoissonSolver` | `repeat_spacing` | Spacing $a > 0$ of the copies along $z$, in the length unit of the mesh spacing; only used when `repeat_count` is positive. |
 
 The `HOCKNEY` algorithm is the standard Hockney-Eastwood method for solving the Poisson equation with open boundary conditions [@hockney1988]. The `VICO` algorithm is a novel method with spectral accuracy properties, described in [@mayani2025freeSpacePoisson], and the `DCT_VICO` is its memory-optimized counterpart. We suggest the user to use `DCT_VICO` as the algorithm of choice, as it has similar performance and memory footprint as the Hockney-Eastwood method, with the added benefit of higher-accuracy.
 
@@ -157,6 +159,36 @@ solver.solve();
 ```
 
 Calling `shiftedGreensFunction(shift)` replaces the cached Hockney kernel by the shifted kernel $G(\mathbf{r}-\mathbf{s})$. With `greens_function == INTEGRATED`, the same shift is applied before the cell average is evaluated. This is intended for workflows such as image-charge corrections, where the caller constructs the image contribution around an IPPL solve with a shifted kernel. The shifted kernel remains active until `greensFunction()` is called again or the mesh spacing changes.
+
+### Repeated bunch trains {#sec-repeated-bunch-trains}
+
+A bunch in a train of identical bunches with spacing $a$ along $z$ also feels the space charge of its neighbors. The `HOCKNEY` solver can include this field without meshing the whole train. With `repeat_count` $K > 0$ and `repeat_spacing` $a$, it adds $2K$ copies of the kernel, shifted along the last axis, before the transform:
+$$
+G_K(\mathbf{r}) = G(\mathbf{r}) + \sum_{0<|k|\le K} G\left(\mathbf{r} - k a\,\hat{\mathbf{e}}_z\right).
+$$
+One solve then returns the field of the charge on the mesh plus that of $2K$ copies of it, each translated by $k a$. This is the field of a train of $2K+1$ identical bunches, evaluated on the mesh of the central one. The convolution costs the same as without copies. Building the kernel costs $2K$ extra kernel evaluations per cell of the doubled grid, and `solve()` rebuilds it whenever `repeat_count`, `repeat_spacing`, or the mesh spacing changes.
+
+The copies use the kernel selected by `greens_function`, point-sampled for `STANDARD` and cell-averaged for `INTEGRATED`. With `TRUNCATED`, the long-range kernel used for P3M, the copies use the full Coulomb kernel scaled by `force_constant`, because no particle-particle correction acts between different bunches. When $a$ is shorter than the mesh along $z$, the copies overlap the mesh and their kernels are sampled close to their singularities. Point-sampled copies then use the near-origin regularization of `shiftedGreensFunction()`, which replaces $|\mathbf{r}|^2$ by $|\mathbf{r}|^2 + h_\mathrm{min}^2/4$ where $|\mathbf{r}| < h_\mathrm{min}/2$. `INTEGRATED` copies need no regularization.
+
+Repeated copies are implemented for 3D `HOCKNEY` only. Other algorithms and dimensions throw, as do $K < 0$ and, for $K > 0$, $a \le 0$. With `boundary_type` set to `OPEN`, `FFTTruncatedGreenPeriodicPoissonSolver` delegates to an internal `FFTOpenPoissonSolver` and passes both parameters on, so open-boundary P3M solves include the copies. With periodic boundaries, a nonzero `repeat_count` throws. Kernels set by `shiftedGreensFunction()` do not include the copies.
+
+```cpp
+params.add("algorithm", Solver_t::HOCKNEY);
+params.add("repeat_count", 2);      // two copies on each side
+params.add("repeat_spacing", a);    // bunch spacing along z
+
+solver.updateParameter("repeat_count", 4);  // the next solve() rebuilds the kernel
+```
+
+`TestRepeatedGreensFunction` checks that one repeated solve equals the plain solve plus $2K$ solves with `shiftedGreensFunction()`, and, on one rank for `STANDARD` and `INTEGRATED`, that it matches the same charge tiled $2K+1$ times on a longer mesh. `TestRepeatedGreensFunctionAnalytic` compares with an analytic reference. The central kernel is the same with and without copies, so the difference of two solves is the field of the copies alone. For a Gaussian bunch of width $\sigma$, it must approach the exact single-bunch field summed over the shifts,
+$$
+\phi_K - \phi_0 \approx \sum_{0<|k|\le K} \phi_G\left(\mathbf{r} - k a\,\hat{\mathbf{e}}_z\right),
+\qquad
+\mathbf{E}_K - \mathbf{E}_0 \approx \sum_{0<|k|\le K} \mathbf{E}_G\left(\mathbf{r} - k a\,\hat{\mathbf{e}}_z\right),
+\qquad
+\phi_G(r) = \frac{1}{4\pi r}\,\mathrm{erf}\left(\frac{r}{\sqrt{2}\,\sigma}\right),
+$$
+with $\mathbf{E}_G = -\nabla\phi_G$. The subtraction removes the discretization error of the central solve and, for `TRUNCATED`, its missing particle-particle part. Both tests are described in @sec-integration-tests.
 
 ## (Preconditioned) Conjugate Gradient solver
 

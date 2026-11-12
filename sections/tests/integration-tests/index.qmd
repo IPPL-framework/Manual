@@ -96,6 +96,19 @@ srun ./TestGaussian 64 64 64 pencils a2a no-reorder HOCKNEY --info 5
 
 Concepts exercised: `Field`, `UniformCartesian`, `FieldLayout`, `ParameterList`, HeFFTe options, Hockney/Vico algorithms, norms, and timing output.
 
+### `TestRepeatedGreensFunction` and `TestRepeatedGreensFunctionAnalytic`
+
+Purpose: verify the repeated kernel copies of `FFTOpenPoissonSolver` that model a bunch train (see @sec-repeated-bunch-trains). `TestRepeatedGreensFunction` compares the solver with itself. For `STANDARD`, `INTEGRATED`, and `TRUNCATED`, one repeated solve must equal the plain solve plus $2K$ `shiftedGreensFunction()` solves, and setting `repeat_count` back to `0` must restore the plain kernel. It uses anisotropic cells and a spacing that is not a multiple of $h_z$. On a single rank, for `STANDARD` and `INTEGRATED`, it also compares with the same charge tiled $2K+1$ times on a longer mesh. `TestRepeatedGreensFunctionAnalytic` compares $\phi_K - \phi_0$ and $\mathbf{E}_K - \mathbf{E}_0$ for the Gaussian source of `TestGaussian_convergence` with the summed exact field. $\mathbf{E}$ comes from the spectral gradient (`SOL_AND_GRAD`).
+
+```bash
+srun ./TestRepeatedGreensFunction --info 5
+srun ./TestRepeatedGreensFunctionAnalytic --info 5
+```
+
+Expected result: every check prints a `PASS` line (visible with `--info 5`) and the exit code is `0`. In the analytic test, copies outside the box ($a = 1$ and $2.5$, $K = 1$ and $8$, $N = 64$) match to round-off for `STANDARD` and `TRUNCATED` (relative $L_2$ error below $10^{-12}$). For `INTEGRATED` they match within the cell-averaging error (below $10^{-8}$ for $\phi$ and $2\cdot 10^{-7}$ for $\mathbf{E}$). Copies that overlap the box ($a = 0.37$, $K = 2$) converge at second order from $N = 32$ to $N = 64$. `TRUNCATED` runs with a non-default `force_constant`, so the copies must scale with it.
+
+Concepts exercised: `FFTOpenPoissonSolver`, `ParameterList`, `updateParameter`, kernel regeneration in `solve()`, `shiftedGreensFunction()`, `SOL_AND_GRAD` output, field expressions, and global norms.
+
 ### `TestFieldBC`
 
 Purpose: demonstrates mixed face boundary conditions on a 3D scalar field.
