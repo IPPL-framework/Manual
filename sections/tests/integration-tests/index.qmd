@@ -145,23 +145,23 @@ Concepts exercised: constant-field gather, additive gather, charge-conserving sc
 
 ### `TestP3MPairKernels`
 
-Purpose: compares the two pair loops of `TruncatedGreenParticleInteraction`, `CELL_PAIRS` and `OWNED_PARTICLE` (see @sec-particle-pairs), on the same overlap layout, and serves as their benchmark. Particles fill the unit box uniformly or as a Gaussian of rms width 0.06 around its centre (`clustered`, dense search cells). The test counts the directed candidate pairs with `forEachOwnedParticle`, then runs one warm-up solve and the given number of timed solves with each pair loop and compares the fields.
+Purpose: compares the two pair loops of `TruncatedGreenParticleInteraction`, `CELL_PAIRS` and `OWNED_PARTICLE` (see @sec-particle-pairs), on the same overlap layout, and serves as their benchmark. Particles fill the unit box uniformly or as a Gaussian of rms width 0.06 around its centre (`clustered`, dense search cells). The test counts the directed candidate pairs with `forEachOwnedParticle`, then runs one warm-up solve and the given number of timed solves with each pair loop and compares the fields. With `moving`, every particle gets a random normalized momentum (components between $-2$ and $2$) and both loops run the moving-source mode, so E and B are compared. In both modes the moving-source mode with all momenta zero must reproduce the static field and leave B exactly zero; the program prints both times for this case.
 
 ```bash
-srun ./TestP3MPairKernels [N=20000] [timed solves=3] [uniform|clustered] [rcut=0.08] --info 1
+srun ./TestP3MPairKernels [N=20000] [timed solves=3] [uniform|clustered] [rcut=0.08] [static|moving] --info 1
 # GPU benchmark: 2^24 particles, 64^3 search cells, about 64 particles per cell
 srun -n 1 ./TestP3MPairKernels 16777216 3 uniform 0.0156248438 --info 1
 ```
 
-The arguments are positional, so IPPL options such as `--info` can only follow all four of them. CTest runs the test on two ranks with the default arguments.
+The arguments are positional, so IPPL options such as `--info` can only follow all of them. CTest runs the test on two ranks with the default arguments.
 
-Expected result: the program prints the directed candidates per particle, the time per solve and the candidate pairs per second per rank for both pair loops, the speedup, and the relative maximum field difference. The exit code is `0` if this difference is below $10^{-12}$. On one CPU core both loops take the same time and the fields agree exactly. Measured GPU times are listed in @tbl-pair-kernel-timings.
+Expected result: the program prints the directed candidates per particle, the time per solve and the candidate pairs per second per rank for both pair loops, the speedup, the relative maximum differences of E (and of B with `moving`), and the zero-momentum comparison. The exit code is `0` if the differences between the loops are below $10^{-12}$, the zero-momentum E agrees with the static E to $10^{-13}$, and B stays exactly zero. On one CPU core both loops take the same time and the fields agree exactly. Measured GPU times are listed in @tbl-pair-kernel-timings.
 
 Concepts exercised: `ParticleSpatialOverlapLayout`, `forEachOwnedParticle`, `TruncatedGreenParticleInteraction`, the `pair_kernel` parameter, `ParameterList`, `Kokkos::Random_XorShift64_Pool`, `parallel_reduce`, and MPI reductions.
 
 ### `TestTruncatedGreenParticleInteraction`
 
-Purpose: verifies the short-range P3M interaction (@sec-truncated-green-interaction) with two unit charges in a periodic `ParticleSpatialOverlapLayout`. Zero-distance pairs must give a finite zero field with the default and an updated `regularization_cutoff`, and a non-positive `regularization_cutoff` is rejected. Pair scenarios check open, periodic, and rank-internal pairs, a cutoff changed between updates, and periodic ghosts of particles that are not the first ones in the container. An interaction cutoff above the layout cutoff and a pair loop after a rejected `updateLayout()` must both throw. The test uses the default pair loop, `OWNED_PARTICLE`.
+Purpose: verifies the short-range P3M interaction (@sec-truncated-green-interaction) with two unit charges in a periodic `ParticleSpatialOverlapLayout`. Zero-distance pairs must give a finite zero field with the default and an updated `regularization_cutoff`, and a non-positive `regularization_cutoff` is rejected. Pair scenarios check open, periodic, and rank-internal pairs, a cutoff changed between updates, and periodic ghosts of particles that are not the first ones in the container. An interaction cutoff above the layout cutoff and a pair loop after a rejected `updateLayout()` must both throw. In the moving-source mode, two particles with different charges and momenta must receive the rest-frame field of their partner Lorentz-transformed to the lab, to $10^{-12}$; in a second case one partner lies inside the lab cutoff but outside the rest-frame cutoff and must contribute nothing. On two ranks each particle sees its partner only as a ghost. The test uses the default pair loop, `OWNED_PARTICLE`.
 
 ```bash
 srun -n 2 ./TestTruncatedGreenParticleInteraction --info 5
