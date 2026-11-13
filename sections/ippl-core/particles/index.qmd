@@ -368,18 +368,19 @@ The accumulator type must be constructible from `0` and support `+=`, for exampl
 
 `TruncatedGreenParticleInteraction` (header `Interaction/TruncatedGreenParticleInteraction.h`) computes the particle-particle part of P3M with these pair loops. The mesh part is computed by `FFTTruncatedGreenPeriodicPoissonSolver` (@sec-poisson-solvers). For every owned particle $i$, `solve()` adds
 $$
-\mathbf{F}_i \mathrel{+}= c \sum_{\substack{j \ne i \\ 0 < r_{ij} < r_\mathrm{cut}}} q_j \, \nabla_i \frac{\operatorname{erfc}(\alpha r_{ij})}{r_{ij}},
+\mathbf{F}_i \mathrel{+}= k \sum_{\substack{j \ne i \\ 0 < r_{ij} < r_\mathrm{cut}}} q_j \, \nabla_i \frac{\operatorname{erfc}(\alpha r_{ij})}{r_{ij}},
 \qquad r_{ij} = |\mathbf{R}_i - \mathbf{R}_j|,
 $$
-to the vector attribute $\mathbf{F}$. Here $q_j$ is the scalar attribute (charge or mass), $c$ is `force_constant`, and $\alpha$ must be the same as the `alpha` of the mesh solver. With charges and $c = -1/(4\pi\varepsilon_0)$, $\mathbf{F}$ receives the short-range part of the electric field. Below `regularization_cutoff` $r_\mathrm{reg}$, the singular Coulomb part is replaced by a linear core that is continuous at $r_\mathrm{reg}$. Distinct particles at the same position contribute nothing. `solve()` adds to $\mathbf{F}$, so set $\mathbf{F}$ to zero first if it should hold only this contribution.
+to the vector attribute $\mathbf{F}$. Here $q_j$ is the scalar attribute (charge or mass), $k$ is `force_constant`, and $\alpha$ must be the same as the `alpha` of the mesh solver. With charges and $k = -1/(4\pi\varepsilon_0)$, $\mathbf{F}$ receives the short-range part of the electric field. Below `regularization_cutoff` $r_\mathrm{reg}$, the singular Coulomb part is replaced by a linear core that is continuous at $r_\mathrm{reg}$. Distinct particles at the same position contribute nothing. `solve()` adds to $\mathbf{F}$, so set $\mathbf{F}$ to zero first if it should hold only this contribution.
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `rcut` | required | Largest pair distance $r_\mathrm{cut}$. `solve()` throws if it exceeds the cutoff of the particle layout. |
 | `alpha` | required | Splitting parameter $\alpha$, the same as in the mesh solver (for example $2/r_\mathrm{cut}$). |
-| `force_constant` | required | Prefactor $c$. |
+| `force_constant` | required | Prefactor $k$. |
 | `regularization_cutoff` | `1e-9` | Radius $r_\mathrm{reg}$ of the linear core. `solve()` throws if it is not positive. |
 | `pair_kernel` | `OWNED_PARTICLE` | Pair loop. `OWNED_PARTICLE` uses `forEachOwnedParticle`; `CELL_PAIRS` uses `forEachPair` with one `Kokkos::atomic_sub` per pair. Any other value selects `OWNED_PARTICLE`. |
+| `speed_of_light` | required with moving sources | Speed of light $c$ in the units of the caller, so that $\mathbf{B} = \boldsymbol{\beta} \times \mathbf{F} / c$. Only read in the moving-source mode; `solve()` throws if it is not positive. |
 
 : Parameters of `TruncatedGreenParticleInteraction`. {#tbl-truncated-green-parameters}
 
@@ -398,6 +399,27 @@ Interaction_t interaction(bunch, bunch.E, bunch.R, bunch.qm, params);
 bunch.E = Vector_t(0.0);
 interaction.solve();
 ```
+
+#### Moving sources
+
+A second constructor adds the field of sources that move with their own velocity, such as the particles of a relativistic beam, and also accumulates a magnetic field:
+
+```cpp
+params.add("speed_of_light", c);
+Interaction_t interaction(bunch, bunch.E, bunch.B, bunch.R, bunch.P, bunch.qm, params);
+```
+
+Here `P` holds the normalized momentum $\mathbf{u}_j = \gamma_j \boldsymbol{\beta}_j$ of every particle, and `B` receives the magnetic field. The truncated field of source $j$ is evaluated at the separation in its rest frame and transformed to the lab:
+$$
+\Delta\mathbf{F}_i = -k\,\gamma_j q_j \frac{g(\alpha r'_{ij})}{r'^{3}_{ij}}\,\mathbf{r}_{ij},
+\qquad
+\Delta\mathbf{B}_i = \frac{\mathbf{u}_j \times \Delta\mathbf{F}_i}{\gamma_j c},
+\qquad
+r'^{2}_{ij} = r^{2}_{ij} + (\mathbf{u}_j \cdot \mathbf{r}_{ij})^2,
+$$
+with $\mathbf{r}_{ij} = \mathbf{R}_i - \mathbf{R}_j$, $\gamma_j = \sqrt{1 + u_j^2}$, and $g(x) = \operatorname{erfc}(x) + 2x e^{-x^2}/\sqrt{\pi}$. This is the short-range part of the field of a uniformly moving charge. A pair is skipped once $r'_{ij}$ reaches $r_\mathrm{cut}$; since $r' \ge r$, the search cells still contain every remaining pair. With all $\mathbf{u}_j = 0$ the result is the static field and $\mathbf{B}$ stays unchanged. The mode needs `speed_of_light` and three dimensions, and works with both pair loops.
+
+`solve()` chooses between the static and the moving-source pair term once per call, so static sources do not pay for the moving term. With all momenta zero, the moving term takes about 23 % longer than the static one on an A100 ($2^{22}$ and $2^{24}$ particles) and 16 to 30 % longer on one CPU core (`TestP3MPairKernels`). On the A100, `OWNED_PARTICLE` is 14 to 15 times faster than `CELL_PAIRS` in the moving-source mode.
 
 Both pair loops give the same field up to the order of summation; `CELL_PAIRS` is kept for comparisons. @tbl-pair-kernel-timings lists measured times. The GPU speedup comes from removing the locked atomics. It is largest in dense search cells, where the rate of `CELL_PAIRS` falls from $8.4 \times 10^{9}$ to $2.6 \times 10^{9}$ candidate pairs per second on a GH200, while `OWNED_PARTICLE` stays at about $1.2 \times 10^{11}$. On one CPU thread both loops run the same nested loops and take the same time.
 
