@@ -17,8 +17,9 @@ This is the Lagrangian half of IPPL's particle-mesh model.
 | `ParticleAttribBase` | Common attribute interface used by the container. |
 | `ParticleLayout` | Base layout interface. |
 | `ParticleSpatialLayout` | Spatial decomposition. |
-| `ParticleSpatialOverlapLayout` | Spatial layout with overlap regions. |
+| `ParticleSpatialOverlapLayout` | Spatial layout with ghost particles within a cutoff and search cells for short-range pair loops (@sec-particle-pairs). |
 | `ParticleBC` | Particle boundary condition support. |
+| `TruncatedGreenParticleInteraction` | Short-range (particle-particle) part of P3M on an overlap layout (@sec-truncated-green-interaction). |
 
 ## Particle anatomy
 
@@ -283,6 +284,133 @@ flowchart LR
 ```
 
 The `ParticleSendRecv` unit test verifies that after migration every remaining local particle has an expected rank equal to `ippl::Comm->rank()`, and the global particle count is conserved.
+
+## Short-range pair interactions {#sec-particle-pairs}
+
+`ParticleSpatialOverlapLayout` adds a pair cutoff $r_c$ to the spatial layout. Its `update()` migrates particles like `ParticleSpatialLayout`, then gives every rank copies of the particles within $r_c$ of its region and sorts all particles into search cells. All partners within $r_c$ of a particle can then be found in the neighbouring search cells. IPPL uses this for the particle-particle part of P3M (@sec-truncated-green-interaction), but the pair loops accept any functor.
+
+```cpp
+using PLayout_t = ippl::ParticleSpatialOverlapLayout<double, Dim>;
+PLayout_t layout(fieldLayout, mesh, rc);  // rc: pair cutoff
+ChargedParticles<PLayout_t> bunch(layout);
+// create particles and set positions as above
+bunch.update();                           // migrate, add ghosts, sort into search cells
+```
+
+```{mermaid}
+%%| label: fig-pair-classes
+%%| fig-cap: "Classes for short-range pair interactions. The interaction runs its pair sum through one of the two pair loops of the overlap layout."
+classDiagram
+  class ParticleSpatialLayout
+  class ParticleSpatialOverlapLayout {
+    +update(container)
+    +updateLayout(fieldLayout, mesh, rcut)
+    +setCutoff(rcut)
+    +getCutoff()
+    +forEachPair(f)
+    +forEachOwnedParticle(pair, finalize)
+  }
+  class ParticleInteractionBase
+  class TruncatedGreenParticleInteraction {
+    +solve()
+  }
+
+  ParticleSpatialOverlapLayout --|> ParticleSpatialLayout
+  TruncatedGreenParticleInteraction --|> ParticleInteractionBase
+  TruncatedGreenParticleInteraction --> ParticleSpatialOverlapLayout : pair loops
+```
+
+### Owned and ghost particles
+
+After `update()`, the attribute views of a rank hold two kinds of particles:
+
+- **Owned particles** lie inside the rank's region. They occupy the indices `0` to `getLocalNum() - 1`, sorted by search cell. The rank computes their fields and moves them.
+- **Ghost particles** are read-only copies of particles within $r_c$ of the region boundary. They come from neighbouring ranks or, with `PERIODIC` particle boundary conditions, are periodic images, also on a single rank. They are stored after the owned particles, are not counted by `getLocalNum()`, and are rebuilt by every `update()`. They only act as interaction partners.
+
+Search cells are at least $r_c$ wide, and wider when the number of cells on a rank would exceed a cap. All partners within $r_c$ of an owned particle therefore lie in its own search cell or an adjacent one, $3^d$ cells in total (27 in 3D). The cutoff must be positive and at most half the local region length in every dimension; the constructor, `setCutoff()`, and the three-argument `updateLayout(fieldLayout, mesh, rc)` throw otherwise. A new cutoff takes effect at the next `update()`, and the pair loops throw until then.
+
+### Pair loops
+
+Both pair loops visit the same directed pairs: every owned particle $i$ with every particle $j \ne i$, owned or ghost, in the neighbouring search cells. These are candidates, so the functor has to test the distance itself. A pair of two owned particles is visited twice, once from each side, so a functor only writes to $i$.
+
+| | `forEachPair(f)` | `forEachOwnedParticle<ExecSpace, Accumulator>(pair, finalize)` |
+|---|---|---|
+| Functor calls | `f(i, j)` for every pair. | `pair(i, j, acc)` for every pair, then `finalize(i, acc)` once per owned particle. |
+| Parallelism | One Kokkos team per search cell. Each team thread takes one neighbouring cell and runs all pairs of the two cells in a loop. | One thread per owned particle, which loops over all neighbouring cells. |
+| Writes to target $i$ | From the threads of all neighbouring cells at the same time, so the functor must use atomics. | Only from the thread of $i$, so no atomics are needed. |
+| Timer | `PPInteractionTimer` | `PPOwnedTimer` |
+
+: Pair loops of `ParticleSpatialOverlapLayout`. {#tbl-pair-loops}
+
+`forEachOwnedParticle` is the faster loop on GPUs. With `forEachPair`, a field update such as `Kokkos::atomic_sub(&E(i), F_ij)` on a `Vector<double, 3>` has no hardware instruction on CUDA, which has native atomics only for 4- and 8-byte types, so Kokkos protects every 24-byte update with a lock. In `forEachOwnedParticle`, the thread of $i$ sums into the accumulator `acc` in registers and stores the result once in `finalize`. Owned particles are sorted by search cell, so neighbouring threads of a GPU warp usually belong to the same cell and read the same partner $j$ in each step.
+
+The following example counts the neighbours within $r_c$ of every owned particle:
+
+```cpp
+using Vector_t = ippl::Vector<double, 3>;
+auto R = bunch.R.getView();
+Kokkos::View<int*> neighbours("neighbours", bunch.getLocalNum());
+const double rc2 = rc * rc;
+
+layout.forEachOwnedParticle<Kokkos::DefaultExecutionSpace, int>(
+    KOKKOS_LAMBDA(const std::size_t i, const std::size_t j, int& count) {
+        const Vector_t d = R(i) - R(j);
+        if (d.dot(d) < rc2) {
+            ++count;
+        }
+    },
+    KOKKOS_LAMBDA(const std::size_t i, const int& count) { neighbours(i) = count; });
+```
+
+The accumulator type must be constructible from `0` and support `+=`, for example `int`, `double`, or `Vector<double, 3>`. The loop fences before it returns. `finalize` runs for all owned particles in parallel. To sum a value over all particles, store it per particle and reduce with `Kokkos::parallel_reduce`. Adding every value atomically to a single counter serializes all threads on one address, and for types without a native atomic each add becomes a compare-and-swap loop (for example `unsigned long long` with Kokkos 5.2 on CUDA under Linux), which can take much longer than the pair loop itself.
+
+### Short-range P3M field {#sec-truncated-green-interaction}
+
+`TruncatedGreenParticleInteraction` (header `Interaction/TruncatedGreenParticleInteraction.h`) computes the particle-particle part of P3M with these pair loops. The mesh part is computed by `FFTTruncatedGreenPeriodicPoissonSolver` (@sec-poisson-solvers). For every owned particle $i$, `solve()` adds
+$$
+\mathbf{F}_i \mathrel{+}= c \sum_{\substack{j \ne i \\ 0 < r_{ij} < r_\mathrm{cut}}} q_j \, \nabla_i \frac{\operatorname{erfc}(\alpha r_{ij})}{r_{ij}},
+\qquad r_{ij} = |\mathbf{R}_i - \mathbf{R}_j|,
+$$
+to the vector attribute $\mathbf{F}$. Here $q_j$ is the scalar attribute (charge or mass), $c$ is `force_constant`, and $\alpha$ must be the same as the `alpha` of the mesh solver. With charges and $c = -1/(4\pi\varepsilon_0)$, $\mathbf{F}$ receives the short-range part of the electric field. Below `regularization_cutoff` $r_\mathrm{reg}$, the singular Coulomb part is replaced by a linear core that is continuous at $r_\mathrm{reg}$. Distinct particles at the same position contribute nothing. `solve()` adds to $\mathbf{F}$, so set $\mathbf{F}$ to zero first if it should hold only this contribution.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `rcut` | required | Largest pair distance $r_\mathrm{cut}$. `solve()` throws if it exceeds the cutoff of the particle layout. |
+| `alpha` | required | Splitting parameter $\alpha$, the same as in the mesh solver (for example $2/r_\mathrm{cut}$). |
+| `force_constant` | required | Prefactor $c$. |
+| `regularization_cutoff` | `1e-9` | Radius $r_\mathrm{reg}$ of the linear core. `solve()` throws if it is not positive. |
+| `pair_kernel` | `OWNED_PARTICLE` | Pair loop. `OWNED_PARTICLE` uses `forEachOwnedParticle`; `CELL_PAIRS` uses `forEachPair` with one `Kokkos::atomic_sub` per pair. Any other value selects `OWNED_PARTICLE`. |
+
+: Parameters of `TruncatedGreenParticleInteraction`. {#tbl-truncated-green-parameters}
+
+```cpp
+using Bunch_t       = ChargedParticles<PLayout_t>;
+using Interaction_t = ippl::TruncatedGreenParticleInteraction<
+    Bunch_t, Bunch_t::particle_position_type, ippl::ParticleAttrib<double>>;
+
+ippl::ParameterList params;
+params.add("rcut", rc);
+params.add("alpha", 2.0 / rc);
+params.add("force_constant", 1.0);
+// params.add("pair_kernel", static_cast<int>(Interaction_t::CELL_PAIRS));  // previous loop
+
+Interaction_t interaction(bunch, bunch.E, bunch.R, bunch.qm, params);
+bunch.E = Vector_t(0.0);
+interaction.solve();
+```
+
+Both pair loops give the same field up to the order of summation; `CELL_PAIRS` is kept for comparisons. @tbl-pair-kernel-timings lists measured times. The GPU speedup comes from removing the locked atomics. It is largest in dense search cells, where the rate of `CELL_PAIRS` falls from $8.4 \times 10^{9}$ to $2.6 \times 10^{9}$ candidate pairs per second on a GH200, while `OWNED_PARTICLE` stays at about $1.2 \times 10^{11}$. On one CPU thread both loops run the same nested loops and take the same time.
+
+| Hardware and case | `CELL_PAIRS` | `OWNED_PARTICLE` | Speedup |
+|---|---|---|---|
+| One GH200, uniform, $N = 2^{16}$ to $2^{24}$, about 64 particles per search cell | 42 ms to 2.96 s | 1.4 ms to 232 ms | 13 to 31 |
+| One GH200, uniform, $N = 2^{20}$, 8 to 1049 particles per search cell | 31 ms to 9.1 s | 2.9 ms to 193 ms | 11 to 47 |
+| One A100-40GB, uniform, $N = 2^{24}$ and $2^{25}$, about 64 particles per search cell | 5.39 s and 10.7 s | 524 ms and 1.04 s | 10.3 |
+| One CPU core (SERIAL), uniform, $N = 20000$, $r_c = 0.08$ | 20.7 ms | 19.8 ms | 1.05 |
+
+: Time per `solve()` measured with `TestP3MPairKernels` (Release builds, Kokkos 5.2.0). Particles fill the unit box, and $r_c = 0.99999/m$ gives $m^3$ search cells. {#tbl-pair-kernel-timings}
+
+`TestP3MPairKernels` compares the two pair loops, and `TestTruncatedGreenParticleInteraction` checks the default loop against known pair fields; both are described in @sec-integration-tests.
 
 ## Developer model
 

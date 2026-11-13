@@ -19,7 +19,7 @@ The available solvers are: FFT-based solvers for both periodic and free-space bo
 | `Poisson` | Common Poisson solver interface (base class). |
 | `FFTPeriodicPoissonSolver` | FFT-based periodic solver for Poisson. |
 | `FFTOpenPoissonSolver` | FFT-based open-boundary solver based on Hockney-Eastwood and a new Vico-Greengard spectral solver [@mayani2025freeSpacePoisson]. |
-| `FFTTruncatedGreenPeriodicPoissonSolver` | An FFT-based solver for long-range interaction only, using a truncated Green function. This is needed in the P3M approach to include collisions. |
+| `FFTTruncatedGreenPeriodicPoissonSolver` | An FFT-based solver for long-range interaction only, using a truncated Green function. This is needed in the P3M approach to include collisions. The particle-particle part is described in @sec-truncated-green-interaction. |
 | `PoissonCG` | (Preconditioned) Conjugate Gradient solver based on a finite differences discretization of the Poisson equation. |
 | `FEMPoissonSolver` | Matrix-free FEM-based Poisson solver (using Conjugate Gradient as the iterative solver). |
 | `PreconditionedFEMPoissonSolver` | FEM Poisson solver with preconditioning (using PCG). |

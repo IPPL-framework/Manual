@@ -52,7 +52,8 @@ The manual should link to API pages for signatures and overloads, while keeping 
 | `FieldLayout/FieldLayout.h` | @sec-fields | [`FieldLayout`](../../api/classippl_1_1FieldLayout.html) |
 | `Particle/ParticleBase.h` | @sec-particles | [`ParticleBase`](../../api/classippl_1_1ParticleBase.html) |
 | `Particle/ParticleAttrib.h` | @sec-particles | [`ParticleAttrib`](../../api/classippl_1_1ParticleAttrib.html) |
-| `Particle/ParticleSpatialLayout.h`, `Particle/ParticleSpatialOverlapLayout.h` | @sec-particles | [`ParticleSpatialLayout`](../../api/classippl_1_1ParticleSpatialLayout.html), [`ParticleSpatialOverlapLayout`](../../api/classippl_1_1ParticleSpatialOverlapLayout.html) |
+| `Particle/ParticleSpatialLayout.h`, `Particle/ParticleSpatialOverlapLayout.h` | @sec-particles, @sec-particle-pairs | [`ParticleSpatialLayout`](../../api/classippl_1_1ParticleSpatialLayout.html), [`ParticleSpatialOverlapLayout`](../../api/classippl_1_1ParticleSpatialOverlapLayout.html) |
+| `Interaction/TruncatedGreenParticleInteraction.h` | @sec-truncated-green-interaction | [`TruncatedGreenParticleInteraction`](../../api/classippl_1_1TruncatedGreenParticleInteraction.html) |
 | `Interpolation/CIC.h` | @sec-particle-mesh | [source](../../api/CIC_8h_source.html) |
 | `FFT/FFT.h` | @sec-fft | [`FFT`](../../api/classippl_1_1FFT.html) |
 | `PoissonSolvers/Poisson.h` | @sec-poisson-solvers | [`Poisson`](../../api/classippl_1_1Poisson.html) |
