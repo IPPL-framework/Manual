@@ -143,6 +143,32 @@ Purpose: verifies CIC gather/scatter behavior across one, two, and three dimensi
 
 Concepts exercised: constant-field gather, additive gather, charge-conserving scatter, custom scatter range policies, and hashed scatter.
 
+### `TestP3MPairKernels`
+
+Purpose: compares the two pair loops of `TruncatedGreenParticleInteraction`, `CELL_PAIRS` and `OWNED_PARTICLE` (see @sec-particle-pairs), on the same overlap layout, and serves as their benchmark. Particles fill the unit box uniformly or as a Gaussian of rms width 0.06 around its centre (`clustered`, dense search cells). The test counts the directed candidate pairs with `forEachOwnedParticle`, then runs one warm-up solve and the given number of timed solves with each pair loop and compares the fields.
+
+```bash
+srun ./TestP3MPairKernels [N=20000] [timed solves=3] [uniform|clustered] [rcut=0.08] --info 1
+# GPU benchmark: 2^24 particles, 64^3 search cells, about 64 particles per cell
+srun -n 1 ./TestP3MPairKernels 16777216 3 uniform 0.0156248438 --info 1
+```
+
+The arguments are positional, so IPPL options such as `--info` can only follow all four of them. CTest runs the test on two ranks with the default arguments.
+
+Expected result: the program prints the directed candidates per particle, the time per solve and the candidate pairs per second per rank for both pair loops, the speedup, and the relative maximum field difference. The exit code is `0` if this difference is below $10^{-12}$. On one CPU core both loops take the same time and the fields agree exactly. Measured GPU times are listed in @tbl-pair-kernel-timings.
+
+Concepts exercised: `ParticleSpatialOverlapLayout`, `forEachOwnedParticle`, `TruncatedGreenParticleInteraction`, the `pair_kernel` parameter, `ParameterList`, `Kokkos::Random_XorShift64_Pool`, `parallel_reduce`, and MPI reductions.
+
+### `TestTruncatedGreenParticleInteraction`
+
+Purpose: verifies the short-range P3M interaction (@sec-truncated-green-interaction) with two unit charges in a periodic `ParticleSpatialOverlapLayout`. Zero-distance pairs must give a finite zero field with the default and an updated `regularization_cutoff`, and a non-positive `regularization_cutoff` is rejected. Pair scenarios check open, periodic, and rank-internal pairs, a cutoff changed between updates, and periodic ghosts of particles that are not the first ones in the container. An interaction cutoff above the layout cutoff and a pair loop after a rejected `updateLayout()` must both throw. The test uses the default pair loop, `OWNED_PARTICLE`.
+
+```bash
+srun -n 2 ./TestTruncatedGreenParticleInteraction --info 5
+```
+
+Concepts exercised: `ParticleSpatialOverlapLayout`, ghost particles, periodic images, `setCutoff`, `updateLayout`, `TruncatedGreenParticleInteraction`, and `IpplException`.
+
 ### `TestFFTCC` and `TestFFTRC`
 
 Purpose: verify forward/backward FFT consistency for complex-to-complex and real-to-complex transforms.
