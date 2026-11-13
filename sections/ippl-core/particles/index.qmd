@@ -325,7 +325,7 @@ classDiagram
 After `update()`, the attribute views of a rank hold two kinds of particles:
 
 - **Owned particles** lie inside the rank's region. They occupy the indices `0` to `getLocalNum() - 1`, sorted by search cell. The rank computes their fields and moves them.
-- **Ghost particles** are read-only copies of particles within $r_c$ of the region boundary. They come from neighbouring ranks or, with `PERIODIC` particle boundary conditions, are periodic images, also on a single rank. They are stored after the owned particles, are not counted by `getLocalNum()`, and are rebuilt by every `update()`. They only act as interaction partners.
+- **Ghost particles** are read-only copies of particles within $r_c$ of the region boundary. They come from neighbouring ranks or, with `PERIODIC` particle boundary conditions, are periodic images, also on a single rank. They are stored after the owned particles, are not counted by `getLocalNum()`, and are rebuilt by every `update()`. They only act as interaction partners. Ghosts carry all attributes, but `getView()` covers only the owned particles; read a partner through the attribute itself, for example `bunch.R(j)`.
 
 Search cells are at least $r_c$ wide, and wider when the number of cells on a rank would exceed a cap. All partners within $r_c$ of an owned particle therefore lie in its own search cell or an adjacent one, $3^d$ cells in total (27 in 3D). The cutoff must be positive and at most half the local region length in every dimension; the constructor, `setCutoff()`, and the three-argument `updateLayout(fieldLayout, mesh, rc)` throw otherwise. A new cutoff takes effect at the next `update()`, and the pair loops throw until then.
 
@@ -348,7 +348,7 @@ The following example counts the neighbours within $r_c$ of every owned particle
 
 ```cpp
 using Vector_t = ippl::Vector<double, 3>;
-auto R = bunch.R.getView();
+const auto& R = bunch.R;  // the attribute, not getView(): partners j include ghosts
 Kokkos::View<int*> neighbours("neighbours", bunch.getLocalNum());
 const double rc2 = rc * rc;
 
