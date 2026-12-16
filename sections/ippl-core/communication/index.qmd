@@ -27,6 +27,7 @@ flowchart LR
 | `PointToPoint`, `Request`, `Status`, `Wait` | Nonblocking and blocking point-to-point operations. |
 | `Window` | MPI window support. |
 | `Archive`, `Serializable` | Serialization infrastructure. |
+| `MessageChunks` | Splitting of archives into messages of at most `INT_MAX` bytes (@sec-message-rounds). |
 | `BufferHandler`, `LoggingBufferHandler` | Communication buffer management. |
 
 ## Runtime lifecycle
@@ -39,27 +40,170 @@ IPPL applications initialize the runtime before constructing distributed objects
 |---|---|
 | `size`, `rank`, `barrier`, `abort` | Runtime coordination and diagnostics. |
 | `send`, `recv`, `probe` | Blocking point-to-point exchanges. |
-| `isend`, `irecv`, `iprobe` | Overlapped exchange and migration workflows. |
+| `isend`, `irecv`, `iprobe` | Overlapped exchange and migration workflows. The overloads with a request vector accept archives of any size (@sec-message-rounds). |
 | `gather`, `scatter`, `reduce`, `allreduce` | Global reductions, diagnostics, and distributed setup. |
 | `split` | Subcommunicators for solver or layout decomposition. |
 | `getBuffer`, `freeBuffer`, `freeAllBuffers`, `deleteAllBuffers` | Managed send/receive storage. |
 
 ## Serialization and particle migration
 
-`Archive` provides the byte-level serialization used when particles move between ranks. It stores data in Kokkos character views and supports particle attribute packing and unpacking, including vector-valued attributes. The particle migration path depends on this invariant: positions and all registered attributes must be packed, sent, unpacked, and reinserted without changing the global particle count.
+`Archive` provides the byte-level serialization used when particles move between ranks. It stores data in Kokkos character views and supports particle attribute packing and unpacking, including vector-valued attributes. The particle migration path depends on this invariant: positions and all registered attributes must be packed, sent, unpacked, and reinserted without changing the global particle count. `deserializeIndexed` unpacks each received particle into a given slot of existing storage. Particle migration uses it to refill the slots of sent particles (@sec-message-rounds).
+
+## Large messages and migration rounds {#sec-message-rounds}
+
+The MPI calls used by IPPL count the bytes of a message in an `int`. One message therefore holds at most `INT_MAX` bytes, about 2 GiB. Field data are sent as one archive that is split into several messages when it exceeds this size (@tbl-message-layers). Particles move in rounds of bounded size, which also limits the memory of the message buffers.
+
+| Transfer | Used by | Message buffers per peer |
+|---|---|---|
+| One archive in chunks of at most `INT_MAX` bytes | `HaloCells`, `PeriodicFace`, `FieldBufferOps`, `FEMVector` | The whole archive. |
+| Particle migration in rounds of at most $M$ bytes per peer | `ParticleSpatialLayout`, `ParticleSpatialOverlapLayout` | At most $W$ chunks per direction. |
+
+: Transfers that can exceed the MPI message limit. $M$ is the message cap and $W$ the number of rounds in flight (@sec-message-settings). {#tbl-message-layers}
+
+### Chunked archive transfers
+
+The `isend` and `irecv` overloads of `Communicator` that take a request vector accept archives of any size, as does the blocking `recv` of an archive. These overloads split the archive with `detail::forEachMessageChunk` into messages of at most `INT_MAX` bytes and exchange them in order with the same peer under one tag. Because MPI keeps the order of messages with the same source and tag, the receiver can reassemble the archive if it uses the same chunk size as the sender. The archive has to stay alive until all its requests have completed. A chunked `irecv` posts all its receives at once, where a wildcard could match chunks of different messages. It therefore throws `std::invalid_argument` for `MPI_ANY_SOURCE` or `MPI_ANY_TAG`. The overloads that take a single `MPI_Request` abort for archives above `INT_MAX` bytes.
+
+Halo and boundary messages carry only the outer cell layers of a local block, for example 512 KiB for one face of a $256^3$ block of doubles with one ghost layer. They usually stay far below the limit.
+
+### Particle migration in rounds
+
+`ParticleBase::exchangeInRounds` moves particles between ranks in rounds of at most $C = \max(1, \lfloor M/b \rfloor)$ particles per peer (@fig-message-rounds-flow). Here $M$ is the message cap and $b$ is the packed size of one particle over all memory spaces. Round $k$ sends particles $kC$ to $(k+1)C - 1$ of every send list and receives the matching chunk from every source. Because both peers compute $C$ from the same $M$ and the same attributes, no chunk sizes are exchanged.
+
+Once $W$ rounds are in flight, IPPL waits for the oldest round and unpacks its particles before it prepares the next one (@tbl-round-order). Setting $W = 1$ runs the rounds one after another. The default $W = 2$ lets IPPL pack the next round while the previous one is still being transferred. The message buffers hold at most $W$ chunks per peer and direction, which is about $W (P_s + P_r) M$ bytes for $P_s$ destination and $P_r$ source ranks.
+
+When every sent particle leaves the rank, the received particles take the slots of the sent ones. A slot becomes free as soon as its round is packed because the send buffer holds a copy of the particle. IPPL appends the received particles for which no slot is free and computes their number from the send and receive counts before the first round. The particle storage therefore grows at most once and only when a round brings more particles than there are free slots. Slots that are still empty after the last round are filled with particles from the end of the arrays. Because the order of the local particles after migration can differ between runs, floating-point sums over them are reproducible only up to rounding.
+
+Refilling slots requires that every sent particle leaves the rank, which `ParticleSpatialLayout::update()` declares by passing `sentParticlesLeave = true`. `ParticleSpatialOverlapLayout` passes `false` because it can send a particle to several ranks while the particle also stays on the sender. In this mode `exchangeInRounds` appends the received particles before the layout destroys the particles that left. @fig-message-rounds-classes shows the classes that take part in both kinds of transfer.
 
 ```{mermaid}
-sequenceDiagram
-  participant Layout as ParticleSpatialLayout
-  participant Archive as Archive
-  participant Comm as Communicator
-  participant Rank as Destination rank
-  Layout->>Archive: pack departing particles
-  Archive->>Comm: provide byte buffers
-  Comm->>Rank: exchange buffers
-  Rank->>Archive: unpack attributes
-  Rank->>Layout: insert local particles
+%%| label: fig-message-rounds-flow
+%%| fig-cap: "Particle update of `ParticleSpatialLayout`. The layout finds the destination of each particle and the number of particles each source sends before `exchangeInRounds` moves the particles. Italic names are the `IpplTimings` timers of each step."
+flowchart TB
+  subgraph Layout["ParticleSpatialLayout::update(pc)"]
+    direction LR
+    BC["<b>applyBC</b><br/><i>particleBC</i>"] --> Locate["<b>locateParticlesPacked</b><br/>destination rank of each particle<br/><i>locateParticles</i>"] --> Count["<b>count exchange</b><br/>particles each source sends<br/><i>sendPreprocess</i>"]
+  end
+  subgraph Rounds["ParticleBase::exchangeInRounds"]
+    direction TB
+    Plan["<b>plan</b><br/>chunk size C and number of rounds, reserve storage once<br/><i>particleDeserResize</i>"]
+    Post["<b>post round k</b><br/>pack and send chunk k to each peer, receive chunk k from each source<br/><i>particleSend, particleRecv</i>"]
+    Complete["<b>complete the oldest round</b> once W rounds are posted<br/>wait, unpack into free slots or append<br/><i>particleWait, particleFreeBuffers, particleDeserialize</i>"]
+    Drain["<b>complete the remaining rounds</b>"]
+    Holes["<b>fill empty slots</b> with particles from the end<br/><i>particleDestroy</i>"]
+    Plan --> Post --> Complete
+    Complete -- "next round" --> Post
+    Complete -- "after the last round" --> Drain --> Holes
+  end
+  Layout --> Rounds
+  style Layout fill:#f8f9fa,stroke:#adb5bd
+  style Rounds fill:#f8f9fa,stroke:#adb5bd
 ```
+
+| $W$ | Call 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | post 0 | complete 0 | post 1 | complete 1 | post 2 | complete 2 | post 3 | complete 3 |
+| 2 | post 0 | post 1 | complete 0 | post 2 | complete 1 | post 3 | complete 2 | complete 3 |
+
+: Order of the calls for four rounds. Post $k$ packs and sends round $k$ and posts its receives. Complete $k$ waits for round $k$ and unpacks it. {#tbl-round-order}
+
+```{mermaid}
+%%| label: fig-message-rounds-classes
+%%| fig-cap: "Classes of the large-message transfers. The particle layouts call `ParticleBase::exchangeInRounds`, which packs the particle attributes into archives and posts the messages through the `Communicator`. Field and FEM classes use only the chunked transfer."
+classDiagram
+  direction TB
+  class ParticleSpatialLayout {
+    +update(pc)
+  }
+  class ParticleSpatialOverlapLayout {
+    +update(pc)
+    +particleExchange(pc)
+  }
+  class ParticleBase {
+    -exchangeSlots_m
+    -exchangeTargets_m
+    -exchangeHoles_m
+    +exchangeInRounds(tag, sends, recvs, sentParticlesLeave)
+    +postSendToRank(rank, tag, requests, hash)
+    +postRecvFromRankIndexed(rank, tag, n)
+  }
+  class ParticleAttribBase {
+    <<abstract>>
+    +serialize(ar, hash, n)
+    +deserialize(ar, offset, n)
+    +deserializeIndexed(ar, indices, n)
+  }
+  class ParticleAttrib~T~ {
+    +deserializeIndexed(ar, indices, n)
+  }
+  class Archive~MemorySpace~ {
+    +serialize(view, hash, n)
+    +deserialize(view, offset, n)
+    +deserializeIndexed(view, indices, n)
+  }
+  class Communicator {
+    +getMaxMessageBytes()
+    +getMessageRoundsInFlight()
+    +isend(dest, tag, ar, requests)
+    +irecv(src, tag, ar, requests, size)
+    +recv(src, tag, ar, size)
+    +getBuffer(size)
+    +freeBuffer(buf)
+  }
+  class forEachMessageChunk {
+    <<function>>
+    +forEachMessageChunk(bytes, post, maxChunkBytes)
+  }
+  class initialize {
+    <<function>>
+    +initialize(argc, argv, comm)
+  }
+  class FieldTraffic["HaloCells, PeriodicFace, FieldBufferOps, FEMVector"]
+
+  ParticleSpatialLayout ..> ParticleBase : exchangeInRounds(..., true)
+  ParticleSpatialOverlapLayout ..> ParticleBase : exchangeInRounds(..., false)
+  ParticleBase o-- ParticleAttribBase : attributes_m
+  ParticleAttrib --|> ParticleAttribBase
+  ParticleAttrib ..> Archive : serialize, deserializeIndexed
+  ParticleBase ..> Communicator : buffers, isend, irecv
+  Communicator *-- Archive : buffer pool
+  Communicator ..> forEachMessageChunk : splits archives
+  FieldTraffic ..> Communicator : isend, recv
+  initialize ..> Communicator : sets M and W
+```
+
+### Settings {#sec-message-settings}
+
+| Environment variable | `Communicator` setter | Default | Values |
+|---|---|---|---|
+| `IPPL_MAX_MESSAGE_BYTES` ($M$) | `setMaxMessageBytes` | 64 MiB | Positive integer with an optional `K`, `M` or `G` suffix for powers of 1024. Values above `INT_MAX` are clamped. |
+| `IPPL_MESSAGE_ROUNDS_IN_FLIGHT` ($W$) | `setMessageRoundsInFlight` | 2 | Positive integer. |
+
+: Settings of the particle migration rounds. {#tbl-message-settings}
+
+`ippl::initialize()` reads both variables once and aborts the run if a value is malformed or zero. It also aborts if the ranks use different values, because both peers of a migration derive the round boundaries from $M$. The setters throw `std::invalid_argument` for zero but leave it to the caller to pass the same value on every rank.
+
+```bash
+export IPPL_MAX_MESSAGE_BYTES=1G   # 2^30 bytes per peer and round
+srun ./my_application
+```
+
+A larger cap sends fewer messages but needs more buffer memory. @tbl-message-cap compares the default against $W = 1$ and two larger caps for particles with the 123 bytes of attributes that OPALX uses. The default of 64 MiB with $W = 2$ was the fastest benchmark setting in both cases on two nodes and needed less memory than the larger caps. The 1 GiB cap shortened a 16 GB exchange within one node from 0.50 s to 0.45 s and needed four times the memory. In an OPALX run with $1.5 \times 10^9$ particles on eight GH200 GPUs, a 1 GiB cap reduced the total particle update time from 1.64 s with the default to 1.36 s. The peak memory of the fullest GPU rose from 40 GB to 68 GB. A larger cap is therefore worth trying when the GPUs have memory to spare.
+
+| Case | $W = 1$, 64 MiB | $W = 2$, 64 MiB | $W = 2$, 256 MiB | $W = 2$, 1 GiB |
+|---|---|---|---|---|
+| 2 GPUs, one node, 16 GB per pair | 0.50 s, 1.2 GB | 0.50 s, 1.3 GB | 0.46 s, 2.1 GB | 0.45 s, 5.4 GB |
+| 2 GPUs, two nodes, 16 GB per pair | 1.07 s, 1.2 GB | 0.90 s, 1.3 GB | 0.92 s, 2.1 GB | 0.94 s, 5.4 GB |
+| 8 GPUs on two nodes, all-to-all, 5 GB per pair | 1.47 s, 4.2 GB | 0.98 s, 5.2 GB | 1.00 s, 10.8 GB | 1.05 s, 33.4 GB |
+
+: Time of one particle update and extra GPU memory for four settings, measured with `benchmarkLargeMessageMigration` on GH200 nodes with Cray MPICH. Times are medians of five updates. The memory is the largest increase on any GPU during one update, including grown particle storage. {#tbl-message-cap}
+
+### Notes for developers
+
+- Callers of `ParticleBase::sendToRank` and `postRecvFromRank` have to wait for every request in the request vectors these functions fill or return. The finalizer of `postRecvFromRank` unpacks the particles and returns the receive buffers to the pool, which is safe only after this wait.
+- Each memory space uses its own tag, counting up from the tag passed to `exchangeInRounds`.
+- `ParticleSendRecv.SendAndReceiveInRounds` uses a cap of three particles plus one byte with $W = 1, 2, 5$. `ParticleOverlapLocate` tests the overlap layout with $W = 1, 2, 3$. Other particle tests run through more than one round when `IPPL_MAX_MESSAGE_BYTES` is set to a small value such as 200.
+- `ArchiveMessages.LargeMessage` sends an archive larger than `INT_MAX` bytes between two ranks. It needs about 4 GiB of memory and runs only on two ranks with `IPPL_TEST_LARGE_MESSAGES=1`.
 
 ## Developer rules
 
