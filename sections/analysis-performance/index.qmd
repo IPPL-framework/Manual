@@ -12,4 +12,4 @@ This chapter covers performance analysis, in-situ visualization and parallel par
 
 - @sec-profiling: Profiling tools and memory events tracking.
 - @sec-in-situ: In situ analysis and visualization with ParaView Catalyst.
-- @sec-openpmd: Particle and mesh output and readback through openPMD-api.
+- @sec-openpmd: Read and write particle and field data with openPMD or H5hut.
