@@ -6,19 +6,21 @@ subtitle: "Write and read particle attributes and Cartesian fields with openPMD 
 
 Use `ippl::IOWriter` to save particle and field data at selected simulation steps. Use `ippl::IOReader` to inspect a series and read individual components into host vectors. Both classes work independently of Catalyst.
 
-For a first run, enable openPMD and use its default HDF5 backend. The [Landau damping demo](#sec-io-landau) needs no I/O arguments in this configuration. To add output to your own application, start with the [C++ example](#sec-io-example).
+Try the [Landau damping demo](#sec-io-landau) with the defaults for your build, or use the [C++ example](#sec-io-example) to add output to your own application. The [writer options](#sec-io-options) control where the data goes and whether you can replace an existing series.
 
 ## Choose a backend
 
 Both `IPPL_ENABLE_OPENPMD` and `IPPL_ENABLE_H5HUT` default to `OFF`. Enable at least one when configuring IPPL. Including the reader or writer header with both disabled gives a compile-time error.
 
-| Output | CMake settings | Writer settings |
+| Output | CMake settings | Default when |
 |:-----------|:---------------------|:--------------|
-| openPMD with HDF5 | `IPPL_ENABLE_OPENPMD=ON` | Default |
-| openPMD with BP5 | `IPPL_ENABLE_OPENPMD=ON` and `IPPL_OPENPMD_BACKENDS=ADIOS2` | Set `openPMD.backend` to `BP5` |
-| H5hut | `IPPL_ENABLE_H5HUT=ON` | Set `backend` to `H5hut` |
+| openPMD with HDF5 | `IPPL_ENABLE_OPENPMD=ON` | HDF5 is enabled for openPMD |
+| openPMD with BP5 | `IPPL_ENABLE_OPENPMD=ON` and `IPPL_OPENPMD_BACKENDS=ADIOS2` | Only BP5 is enabled for openPMD |
+| H5hut | `IPPL_ENABLE_H5HUT=ON` | openPMD is disabled |
 
-: Build options and corresponding `IOOptions` settings. {#tbl-openpmd-backends}
+: Build options and default output formats. {#tbl-openpmd-backends}
+
+IPPL chooses the first available backend in this order — openPMD/HDF5, openPMD/BP5, then H5hut. Requesting a backend that was excluded from the build gives an error before any files are created.
 
 To build IPPL and the Landau damping demo from the IPPL source directory, add the following options to your usual toolchain and dependency settings.
 
@@ -34,32 +36,49 @@ For both openPMD formats, use `-DIPPL_OPENPMD_BACKENDS="HDF5;ADIOS2"`. You can e
 
 ## Try the Landau damping demo {#sec-io-landau}
 
-From the IPPL source directory, run two steps with 4,096 particles on an $8^3$ grid. Choose a directory where `openpmd/` does not yet exist.
+::: {.callout-warning}
+## The Landau demo replaces previous output
+
+`LandauDampingStream` enables overwrite by default. Running it again deletes the entire verified IPPL series directory, including any other files you put there. Use `--no-overwrite` to stop if the directory exists or choose a fresh path with `--output-dir`. Give simultaneous runs separate directories.
+:::
+
+From the IPPL source directory, run two steps with 4,096 particles on an $8^3$ grid.
 
 ```bash
 mpiexec -n 2 build/demos/alpineStream/LandauDampingStream \
   8 8 8 4096 2 FFT 1.0 LeapFrog
 ```
 
-The demo writes positions, velocities and particle IDs after each completed step. With the defaults, you will find `openpmd/data_1.h5` and `openpmd/data_2.h5` alongside the series metadata. For a second run, pass a fresh path such as `--output-dir run_002`. An existing directory, even an empty one, causes an error.
+The demo writes positions, velocities and particle IDs after each completed step. With openPMD/HDF5, this run creates `data/pmd/data_1.h5` and `data/pmd/data_2.h5`. BP5 shares the `data/pmd/` directory with HDF5, so switching between them can replace the previous series. H5hut uses `data/h5hut/`. Run the executable with `--help` to see the default backend and path for your build.
+
+To keep the particle series and write fields in a separate run, choose a fresh directory. The demo stores its normalized electric field and charge density as dimensionless records. The length scale applies to the mesh coordinates.
+
+```bash
+mpiexec -n 2 build/demos/alpineStream/LandauDampingStream \
+  8 8 8 4096 2 FFT 1.0 LeapFrog --output-kind fields \
+  --output-dir data/landau-fields --no-overwrite
+```
 
 | Optional argument | Default | Other choices |
 |:---|:---|:---|
-| `--output-dir` | `openpmd` | A new series directory |
-| `--io-backend` | `openpmd-hdf5` | `openpmd-bp5` or `h5hut` |
+| `--output-dir` | Backend default | A dedicated series directory |
+| `--no-overwrite` | Off | Reject an existing directory |
+| `--io-backend` | First available | `openpmd-hdf5`, `openpmd-bp5` or `h5hut` |
 | `--output-kind` | `particles` | `fields` writes the electric field and charge density |
+| `--no-output` | Off | Skip the series and keep timing output |
+| `--no-solve` | Off | Drift particles at constant velocity for I/O benchmarks |
 | `--staging-mib` | `64` | Positive integer in MiB |
 | `--length-unit-si` | `1.0` | Metres per position or mesh unit |
 | `--time-unit-si` | `1.0` | Seconds per time unit |
 | `--collective` | Backend defaults | `all`, `data`, `metadata` or `none` for HDF5 |
 
-: Landau damping demo options. All I/O flags are optional when openPMD with HDF5 is available. {#tbl-openpmd-demo}
+: Landau damping demo options. All I/O flags are optional. {#tbl-openpmd-demo}
 
-Use `--output-dir` to choose the directory for a single run. Without this flag, the demo reads `IPPL_IO_OUTPUT_DIR` first and falls back to `IPPL_OPENPMD_OUTPUT_DIR`. If both are unset or empty, the demo uses `openpmd` in the working directory.
+Use `--output-dir` to choose the directory for a single run. Without this flag, the demo reads `IPPL_IO_OUTPUT_DIR` first and falls back to `IPPL_OPENPMD_OUTPUT_DIR`. If both are unset or empty, the demo uses the backend default. The same overwrite rules apply to paths from the command line and the environment.
 
 For collective operations, `--collective` overrides `IPPL_STREAM_COLLECTIVE`. With no overrides, the demo requests collective HDF5 data writes and uses collective metadata where supported. BP5 ignores this switch.
 
-Use `--no-output` for a timing baseline. The demo records per-step costs in `io_summary.csv`. Compare complete timestepping with and without output. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure.
+The demo writes timing files to the working directory even when you change `--output-dir`. Save `io_summary.csv` between runs to compare complete timesteps with and without output. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure.
 
 ## Write and read a particle series {#sec-io-example}
 
@@ -71,7 +90,6 @@ Save the following program as `main.cpp`. It creates two electrons per rank, adv
 #include "Stream/IO/IOWriter.h"
 
 #include <cstdint>
-#include <filesystem>
 #include <vector>
 
 using Vector = ippl::Vector<double, 3>;
@@ -99,14 +117,11 @@ int main(int argc, char** argv) {
         particles.velocity_m = Vector(0.1, 0.2, 0.3);
 
         const auto comm = ippl::Comm->getCommunicator();
-        ippl::IOOptions options;
-        options.directory = argc > 1 ? argv[1] : "output";
-
-        ippl::IOWriter writer(options, comm);
+        ippl::IOWriter writer(comm);
         auto& species = writer.addParticles(
             "electrons", particles, {.lengthUnitSI = 1e-9});
         species.bind("velocity", particles.velocity_m,
-                     {{1e-9, {1, 0, -1, 0, 0, 0, 0}}, {"x", "y", "z"}});
+                     ippl::Units::velocity(1e-9));
         writer.setParticleAttributeSelection(
             "electrons",
             ippl::ParticleAttributeSelection::minimal({"v"})
@@ -120,7 +135,7 @@ int main(int argc, char** argv) {
         }
         writer.close();
 
-        ippl::IOReader reader(options.directory, comm);
+        ippl::IOReader reader(writer.directory(), comm);
         reader.open();
         const auto series = reader.info();
         const auto step = series.iterations.back();
@@ -160,14 +175,14 @@ From the example directory, point `IPPL_DIR` at the directory containing `IPPLCo
 ```bash
 cmake -S . -B build -DIPPL_DIR=/path/to/ippl/build
 cmake --build build -j 8
-mpiexec -n 2 ./build/particle_output ./output/run_001
+mpiexec -n 2 ./build/particle_output
 ```
 
-A successful run returns zero. With two ranks, each iteration contains four particles. The saved records include `position`, `velocity` and `id`. The example reads two particles per rank because each rank wrote exactly two.
+A successful run returns zero. With two ranks, each iteration contains four particles. The saved records include `position`, `velocity` and `id`. The example reads two particles per rank because each rank wrote exactly two. The C++ writer protects existing output by default. Run this example in a fresh directory or choose a new output path for each run.
 
 ## Select particle attributes
 
-`addParticles` registers the position from `particles.R` automatically. For every selected custom attribute, supply a typed binding with its units and components. A binding borrows the attribute from the container. Attributes excluded from output need no binding.
+`addParticles()` registers positions from `particles.R` automatically. Call `bind()` for each custom attribute you want to write. A binding borrows the attribute from the container. Excluded attributes need no binding.
 
 The example uses three names for the same quantity.
 
@@ -175,7 +190,13 @@ The example uses three names for the same quantity.
 - `"v"` is the name registered with `set_name()`. Use it in the selection.
 - `"velocity"` is the record name passed to `bind()`. Use it when reading the file.
 
-Use `species.bind(attribute, metadata)` to keep the registered name. Use `species.bind("velocity", attribute, metadata)` to choose a different file name. Call `setParticleAttributeSelection` separately for each species that needs a selection.
+To keep the registered name, omit the first argument to `bind()`. Replace the binding in the example with the following line and read the record as `"v"`. The selection stays the same.
+
+```cpp
+species.bind(particles.velocity_m, ippl::Units::velocity(1e-9));
+```
+
+When you pass `ippl::Units`, the writer labels vector components in Cartesian order, using `x`, `y` and `z` up to the vector length. Scalars have no component labels. For custom labels or a time offset, pass `ippl::RecordMetadata` in place of the units. Call `setParticleAttributeSelection()` separately for each species that needs a selection.
 
 | Selection | Custom attributes | Particle IDs | Rank IDs |
 |:---|:---|:---:|:---:|
@@ -192,16 +213,41 @@ All registered attributes need unique names, including those you exclude. Use le
 
 ## Add fields and describe their units
 
-Call `addField` before `writer.open()`. For example, an application with a three-dimensional, cell-centred electric field in volts per metre and mesh coordinates in metres can register it as follows.
+### Cell-centred Cartesian fields
+
+Call `addCellCenteredField()` before `writer.open()` when your values already represent cell centres. The example below uses volts per metre for the electric field. The last argument gives the number of metres per mesh coordinate unit.
+
+```cpp
+writer.addCellCenteredField("electric_field", fieldContainer.getE(),
+                            ippl::Units::electricField(1.0), 1.0);
+```
+
+The helper calls `addField()` with a sample position of `0.5` along every mesh axis. It describes the existing samples without interpolating them. Component labels follow the value type. Axis labels follow the mesh dimension. For example, a three-component vector on a two-dimensional mesh has components `x, y, z` and axes `x, y`.
+
+### Explicit field metadata
+
+Use `addField()` directly for other sample positions, custom labels or a time offset. On a three-dimensional mesh with three field components, the following call is equivalent to the one above. Choose one registration for each record.
 
 ```cpp
 const ippl::FieldMetadata electricMetadata{
-    {{1.0, {1, 1, -3, -1, 0, 0, 0}}, {"x", "y", "z"}},
-    1.0, {"x", "y", "z"}, {0.5, 0.5, 0.5}};
+    .record = {ippl::Units::electricField(1.0), {"x", "y", "z"}},
+    .gridUnitSI = 1.0,
+    .axisLabels = {"x", "y", "z"},
+    .samplePosition = {0.5, 0.5, 0.5}};
 writer.addField("electric_field", fieldContainer.getE(), electricMetadata);
 ```
 
-The first member of `FieldMetadata` describes the record. The remaining members describe the mesh. Supply the metadata for the actual simulation, especially when using normalized quantities.
+For a scalar field, leave `record.components` empty. For samples on the lower face perpendicular to the $x$ axis, use `{0.0, 0.5, 0.5}`. All components of one record share the same sample position.
+
+### Physical units and sample times
+
+Choose a finite, positive scale for each quantity. These helpers describe the units without changing the values written to disk.
+
+- `Units::velocity(scale)` specifies metres per second per stored unit.
+- `Units::electricField(scale)` specifies volts per metre per stored unit.
+- `Units::chargeDensity(scale)` specifies coulombs per cubic metre per stored unit.
+
+For dimensionless data use `Units::dimensionless()`. For other quantities supply `ippl::Units` with your own scale and SI exponents.
 
 | Member | Meaning |
 |:---|:---|
@@ -245,17 +291,33 @@ All ranks read the same step, species, record, component and scalar type in a gi
 Check `RecordInfo::dataType` or `FieldInfo::dataType` before reading. If the writer stored `double`, read with `<double>`. A request for `<float>` fails. Convert the returned vector in the application if you need a different precision.
 :::
 
-## Writer options and defaults
+## Writer options and defaults {#sec-io-options}
 
-Set `ippl::IOOptions` before constructing the writer. For the default openPMD/HDF5 build, only `options.directory` needs a value. The command-line and environment defaults in @tbl-openpmd-demo belong to the demo.
+Use `ippl::IOWriter writer(comm)` for automatic backend and directory selection. The writer creates `data/` in the working directory if needed. All MPI ranks must share the output location.
+
+- `options.defaultDirectory()` gives the fixed path for the selected backend, `data/pmd` for openPMD or `data/h5hut` for H5hut.
+- `writer.directory()` gives the path the writer will use.
+
+For a custom path or backend, pass `IOOptions` when constructing the writer. An explicit path replaces the entire default path. The following example writes directly to `output/run_001/`.
+
+```cpp
+ippl::IOOptions options;
+options.directory = "output/run_001";
+ippl::IOWriter writer(options, comm);
+```
+
+The writer copies the options at construction. By default `open()` raises an exception if the directory already exists. To replace a previous series, set `options.overwrite = true` before constructing the writer. The Landau demo enables this option. It also parses the command-line and environment settings in @tbl-openpmd-demo. Applications using `IOWriter` directly choose their own options.
+
+Overwrite deletes and recreates the entire directory after all MPI ranks agree on the settings and the writer validates registration. Use only a dedicated directory with exclusive access. A replacement requires a recognized `ippl-series.txt` descriptor and a nonempty `ippl-backend.json` file. The directory itself and both files must be ordinary filesystem entries, without symbolic links. Empty or unrecognized directories, the working directory and its ancestors are protected.
 
 | Member | Default | Purpose |
 |:-----------------|:--------|:----------------------|
-| `directory` | Required | New series directory. IPPL creates missing parent directories. |
-| `backend` | `OpenPMD` | Choose `IOBackend::OpenPMD` or `IOBackend::H5hut`. |
+| `directory` | Empty | Use the backend path when empty. Missing parents are created. |
+| `overwrite` | `false` | Allow replacement of a verified IPPL series directory. |
+| `backend` | Build dependent | Choose `IOBackend::OpenPMD` or `IOBackend::H5hut`. |
 | `timeUnitSI` | `1.0` | Seconds per simulation time unit. |
 | `stagingBytes` | 64 MiB | Per-rank budget for staging data. |
-| `openPMD.backend` | `HDF5` | Choose HDF5 or ADIOS2 BP5. |
+| `openPMD.backend` | Build dependent | HDF5 when available, otherwise BP5. |
 | `openPMD.backendConfig` | `"{}"` | JSON settings for the selected openPMD backend. |
 | `h5hut.transferMode` | `Collective` | Collective or independent dataset transfers. |
 | `h5hut.collectiveMetadata` | `true` | Request collective HDF5 metadata operations. |
@@ -264,7 +326,7 @@ Set `ippl::IOOptions` before constructing the writer. For the default openPMD/HD
 
 ### openPMD
 
-To use BP5, add these lines before constructing `writer`. The application must link to a build with ADIOS2 support. The optional JSON configuration can set BP5 engine parameters such as `NumAggregators` and `NumSubFiles`.
+To select BP5 explicitly, set these options before constructing `writer`. The application must link to a build with ADIOS2 support. The optional JSON configuration can set BP5 engine parameters such as `NumAggregators` and `NumSubFiles`.
 
 ```cpp
 options.backend = ippl::IOBackend::OpenPMD;
@@ -288,14 +350,14 @@ options.h5hut.transferMode = ippl::H5hutTransferMode::Independent;
 options.h5hut.collectiveMetadata = true;
 ```
 
-Collective metadata needs HDF5 1.10 or later and an H5hut build exposing `H5SetPropFileCollMetadata`. IPPL warns and uses independent metadata operations if this API is unavailable.
+Collective metadata requires `H5SetPropFileCollMetadata` in H5hut and HDF5 1.10 or later. IPPL warns and uses independent metadata operations if this API is unavailable.
 
 H5hut accepts 32- and 64-bit floating-point and signed integer datasets. For fields, allow at least three times the byte size of the largest local scalar component in `stagingBytes` on every rank. A rank with $128^3$ owned cells and double-precision values needs at least 48 MiB.
 
 ## MPI calls and data lifetime
 
 1. **Register** the particle containers, attributes and fields on every rank. Use the same names, metadata and selection on all ranks. Keep the registered objects alive at stable addresses through `close()`.
-2. **Open** the writer collectively. `open()` freezes registration and creates the new directory. It refuses to overwrite existing output.
+2. **Open** the writer collectively. `open()` freezes registration and creates the directory according to the overwrite setting.
 3. **Write** with `writer.write({step, time, dt})` at the chosen output steps. Step numbers must increase strictly but can have gaps. The reader reports the numbers you supplied. Time and timestep must be finite and `dt` must be nonnegative.
 4. **Reuse** the source memory once `write()` returns. Particle migration and storage reallocation between steps are supported. The writer obtains the current views on each call. Keep the global mesh geometry and record definitions fixed.
 5. **Close** the writer and reader explicitly before MPI finalization. Every rank, including empty ranks, must make collective calls in the same order. An optional `writer.flush()` requests a backend flush without adding a step. H5hut already closes its files at each write.
