@@ -6,7 +6,7 @@ subtitle: "Publish particles and fields, save extracts and steer a running simul
 
 Use ParaView Catalyst to inspect a running simulation, save PNG images or VTK datasets, or adjust parameters through ParaView Live. For records that you can read back into an application, see @sec-openpmd. The two interfaces share a particle selection policy and can run independently.
 
-Start with [the Penning trap example](#sec-viz-penning) or [register channels in your own code](#sec-viz-channels). The [runtime options](#sec-viz-runtime) configure the supplied Python pipeline. Applications with their own input language can [pass a pipeline directly](#sec-viz-pipeline).
+Start with [the Penning trap example](../../demos/alpine-stream/index.qmd#sec-stream-penning) or [register channels in your own code](#sec-viz-channels). The [runtime options](#sec-viz-runtime) configure the supplied Python pipeline. Applications with their own input language can [pass a pipeline directly](#sec-viz-pipeline).
 
 ## Build and runtime resources {#sec-viz-build}
 
@@ -32,37 +32,9 @@ export CATALYST_IMPLEMENTATION_PATHS="$PV_PREFIX/lib/catalyst"
 
 Link applications to `IPPL::ippl`. The `ippl_catalyst_resources` target stages scripts and YAML in `<build>/share/ippl/catalyst_scripts`. Installation places them under `<prefix>/share/ippl/catalyst_scripts` with the default layout. Keep the scripts together, including `ippl_steering.py`. For executables built with IPPL through FetchContent on Linux and macOS, the adaptor prefers resources relative to the installed executable when it finds that helper, then falls back to the build path.
 
-## Try the Penning trap demo {#sec-viz-penning}
+### Check the ParaView setup {#sec-viz-penning}
 
-`PenningTrap` runs the simulation alone. `PenningTrapInSitu` takes the same arguments and defaults to `IPPL_CATALYST_VIS=ON` when the variable is unset. An explicit `OFF` disables the adaptor. Live, PNG and VTK each default to `OFF`.
-
-After selecting the ParaView implementation, run three steps from the IPPL source directory. This example uses two ranks and enables both extractors without opening a GUI.
-
-```bash
-export IPPL_CATALYST_LIVE=OFF
-export IPPL_CATALYST_STEER=OFF
-export IPPL_CATALYST_PNG=ON
-export IPPL_CATALYST_VTK=ON
-mpiexec -n 2 build/demos/alpineStream/PenningTrapInSitu \
-  8 8 8 4096 3 FFT 1.0 LeapFrog --info 1
-```
-
-With `IPPL_USE_STANDARD_FOLDERS=ON`, use `build/bin/PenningTrapInSitu` instead. The `--info 1` option enables the Alpine diagnostics in `data/ParticleField_2_manager.csv`.
-
-The demo registers one mesh, `penning_mesh`, and a particle channel, `ions`. It captures `density` after charge deposition, before the FFT solver reuses the field. It exports that snapshot, the `electrostatic` field and the particles after gathering the field and before the second velocity kick. Cycle zero is the first pass through the time loop. Initialization produces no Catalyst frame. To check the first density snapshot, compute the square root of the sum of its squared cell values across all ranks and compare it with `Rho_norm2` in the second CSV data row.
-
-With the default output directory you should find the following files for cycle zero. Keep the companion VTK data directories with their index files.
-
-```text
-catalyst/
-  png_extracts/
-    ions_Particles_000000.png
-    penning_mesh_density_ScalarField_000000.png
-    penning_mesh_electrostatic_VectorField_000000.png
-  vtk_extracts/
-    ippl_ions_000000.vtpc
-    ippl_penning_mesh_000000.vtpd
-```
+Run the [PenningTrapInSitu extraction example](../../demos/alpine-stream/index.qmd#sec-stream-penning-extracts) to check the runtime library and pipeline without a GUI. The demo enables the adaptor by default. Select PNG, VTK or Live explicitly to see output.
 
 ## Channels and object lifetimes {#sec-viz-channels}
 
@@ -206,7 +178,7 @@ catalyst.Execute(iteration, simulationTime);
 catalyst.Finalize();
 ```
 
-Here `depositCharge()` and `solveFieldEquation()` stand for application code. Use the array name in `refresh()`. If no capture exists, the first export reads the current field.
+Here `depositCharge()` and `solveFieldEquation()` stand for application code. Use the array name in `refresh()`. If no capture exists, the first export reads the current field. The [Penning trap density check](../../demos/alpine-stream/index.qmd#sec-stream-penning-density) compares the first exported snapshot with the simulation diagnostic.
 
 | `ippl::UpdatePolicy` | Behavior |
 |:---|:---|
@@ -264,9 +236,9 @@ An explicit `IPPL_CATALYST_PROXY_PATH` must point to an existing file and takes 
 
 : Default pipeline output directories. {#tbl-catalyst-output}
 
-Mesh VTK files use `ippl_<channel>_<timestep>.vtpd` and particle multimeshes use `.vtpc`. The default PNG extractor names each field image with its channel, array and field kind. It replaces slashes in nested channel names with underscores. See the [example filenames](#sec-viz-penning). Choose a unique working directory for each run and put large extracts on scratch when running on a cluster.
+Mesh VTK files use `ippl_<channel>_<timestep>.vtpd` and particle multimeshes use `.vtpc`. The default PNG extractor names each field image with its channel, array and field kind. It replaces slashes in nested channel names with underscores. See the [example filenames](../../demos/alpine-stream/index.qmd#sec-stream-penning-extracts). Choose a unique working directory for each run and put large extracts on scratch when running on a cluster.
 
-## Live visualization and extraction
+## Live visualization and extraction {#sec-viz-live}
 
 To connect to a local simulation with the default pipeline, follow these steps.
 
@@ -435,7 +407,7 @@ If a channel is missing or stale, check registration before initialization, obje
 
 For load failures, inspect linked MPI and Python libraries and select a consistent ParaView installation. Do not hard-code a Python preload from another distribution. If steering controls do not return values, check both Live and steering switches, the non-null registry, enum metadata and the loaded proxy. An empty steerable vector may cause a ParaView zero-size warning until an element is added.
 
-The [Stream tests](../../tests/unit-tests/index.qmd#sec-stream-tests) check published data without rendering. To check the actual ParaView implementation, run the [Penning trap example](#sec-viz-penning) and inspect the resulting images and VTK datasets.
+The [Stream tests](../../tests/unit-tests/index.qmd#sec-stream-tests) check published data without rendering. To check the actual ParaView implementation, run the [Penning trap example](../../demos/alpine-stream/index.qmd#sec-stream-penning) and inspect the resulting images and VTK datasets.
 
 ## Source guide
 

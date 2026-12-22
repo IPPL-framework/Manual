@@ -6,7 +6,7 @@ subtitle: "Write and read particle attributes and Cartesian fields with openPMD 
 
 Use `ippl::IOWriter` to save particle and field data at selected simulation steps. Use `ippl::IOReader` to inspect a series and read individual components into host vectors. Both classes work independently of Catalyst.
 
-Try the [Landau damping demo](#sec-io-landau) with the defaults for your build, or use the [C++ example](#sec-io-example) to add output to your own application. The [writer options](#sec-io-options) control where the data goes and whether you can replace an existing series.
+Try the [Landau damping demo](../../demos/alpine-stream/index.qmd#sec-stream-landau) with the defaults for your build, or use the [C++ example](#sec-io-example) to add output to your own application. The [writer options](#sec-io-options) control where the data goes and whether you can replace an existing series.
 
 ## Choose a backend
 
@@ -22,6 +22,8 @@ Both `IPPL_ENABLE_OPENPMD` and `IPPL_ENABLE_H5HUT` default to `OFF`. Enable at l
 
 IPPL chooses the first available backend in this order — openPMD/HDF5, openPMD/BP5, then H5hut. Requesting a backend that was excluded from the build gives an error before any files are created.
 
+### Build LandauDampingIO {#sec-io-landau}
+
 To build IPPL and the Landau damping demo from the IPPL source directory, add the following options to your usual toolchain and dependency settings.
 
 ```bash
@@ -34,57 +36,7 @@ cmake --build build -j 8 --target LandauDampingIO
 
 For both openPMD formats, use `-DIPPL_OPENPMD_BACKENDS="HDF5;ADIOS2"`. You can enable H5hut in the same build. Use compatible MPI installations for IPPL and its I/O dependencies. HDF5 output needs parallel HDF5.
 
-## Try the Landau damping demo {#sec-io-landau}
-
-::: {.callout-warning}
-## The Landau demo replaces previous output
-
-`LandauDampingIO` enables overwrite by default. Running it again deletes the entire verified IPPL series directory, including any other files you put there. Use `--no-overwrite` to stop if the directory exists or choose a fresh path with `--output-dir`. Give simultaneous runs separate directories.
-:::
-
-The executable formerly called `LandauDampingStream` is now `LandauDampingIO`. It accepts the usual Alpine arguments first. Supply preconditioner arguments after `LeapFrog` if the solver requires them, then append any I/O options. The particle count is global.
-
-From the IPPL source directory, run two steps with 4,096 particles on an $8^3$ grid. This needs no I/O flags.
-
-```bash
-mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
-  8 8 8 4096 2 FFT 1.0 LeapFrog
-```
-
-With `IPPL_USE_STANDARD_FOLDERS=ON`, use `build/bin/LandauDampingIO` instead. The demo writes positions, velocities and particle IDs after each completed step. With openPMD/HDF5, this run creates `data/pmd/data_1.h5` and `data/pmd/data_2.h5`. BP5 shares the `data/pmd/` directory with HDF5, so switching between them can replace the previous series. H5hut uses `data/h5hut/`. Run the executable with `--help` to see the default backend and path for your build.
-
-To keep the particle series and write fields in a separate run, choose a fresh directory. The demo stores its normalized electric field and charge density as dimensionless records. The length scale applies to the mesh coordinates.
-
-```bash
-mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
-  8 8 8 4096 2 FFT 1.0 LeapFrog --output-kind fields \
-  --output-dir data/landau-fields --no-overwrite
-```
-
-In the FFT example, `charge_density` stores the normalized density after subtracting the uniform background. The manager copies it before the solver reuses the density buffer to compute the gradient. The writer then saves that copy alongside the newly computed `electric_field`. Only field output needs this extra buffer. When adding output to your own solver, remember that the writer reads the bound field at `write()`. Preserve any values that the solver will overwrite before that call.
-
-| Optional argument | Default | Other choices |
-|:---|:---|:---|
-| `--output-dir` | Backend default | A dedicated series directory |
-| `--no-overwrite` | Off | Reject an existing directory |
-| `--io-backend` | First available | `openpmd-hdf5`, `openpmd-bp5` or `h5hut` |
-| `--output-kind` | `particles` | `fields` writes the electric field and charge density |
-| `--no-output` | Off | Skip the series and keep timing output |
-| `--no-solve` | Off | Drift particles at constant velocity for I/O benchmarks |
-| `--staging-mib` | `64` | Positive integer in MiB |
-| `--length-unit-si` | `1.0` | Metres per position or mesh unit |
-| `--time-unit-si` | `1.0` | Seconds per time unit |
-| `--collective` | Backend defaults | `all`, `data`, `metadata` or `none` for HDF5 |
-
-: Landau damping demo options. All I/O flags are optional. {#tbl-openpmd-demo}
-
-Use `--output-dir` to choose the directory for a single run. Without this flag, the demo reads `IPPL_IO_OUTPUT_DIR` first and falls back to `IPPL_OPENPMD_OUTPUT_DIR`. If both are unset or empty, the demo uses the backend default. The same overwrite rules apply to paths from the command line and the environment.
-
-For collective operations, `--collective` overrides `IPPL_STREAM_COLLECTIVE`. With no overrides, the demo requests collective HDF5 data writes and uses collective metadata where supported. BP5 ignores this switch.
-
-For an I/O benchmark, `--no-solve` retains the usual initialization, then drifts particles at constant velocity. Using `none` in the solver position also skips solver setup, load balancing and the initial solve. Both modes advance time without depositing a new charge density during the loop. Use a physical solver without `--no-solve` for evolving fields.
-
-The demo writes timing files to the working directory even when you change `--output-dir`. Save `io_summary.csv` between runs and compare `step_max_s` for the slowest rank’s complete timestep with and without output. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure. The pre-solve density copy is part of the advance.
+Run the [alpineStream particle and field examples](../../demos/alpine-stream/index.qmd#sec-stream-landau) to check the output, or [measure the cost of writing a series](../../demos/alpine-stream/index.qmd#sec-stream-landau-timing). The demo replaces a verified series by default. Use `--no-overwrite` to protect existing output.
 
 ## Write and read a particle series {#sec-io-example}
 
@@ -232,6 +184,8 @@ writer.addCellCenteredField("electric_field", fieldContainer.getE(),
 
 The helper calls `addField()` with a sample position of `0.5` along every mesh axis. It describes the existing samples without interpolating them. Component labels follow the value type. Axis labels follow the mesh dimension. For example, a three-component vector on a two-dimensional mesh has components `x, y, z` and axes `x, y`.
 
+The writer reads the bound field at `write()`. If the solver reuses that buffer, preserve the values before the solve. The [Landau damping field example](../../demos/alpine-stream/index.qmd#sec-stream-landau-fields) shows how to save the deposited density together with the resulting electric field.
+
 ### Explicit field metadata
 
 Use `addField()` directly for other sample positions, custom labels or a time offset. On a three-dimensional mesh with three field components, the following call is equivalent to the one above. Choose one registration for each record.
@@ -314,7 +268,7 @@ options.directory = "output/run_001";
 ippl::IOWriter writer(options, comm);
 ```
 
-The writer copies the options at construction. By default `open()` raises an exception if the directory already exists. To replace a previous series, set `options.overwrite = true` before constructing the writer. The Landau demo enables this option. It also parses the command-line and environment settings in @tbl-openpmd-demo. Applications using `IOWriter` directly choose their own options.
+The writer copies the options at construction. By default `open()` raises an exception if the directory already exists. To replace a previous series, set `options.overwrite = true` before constructing the writer. The [Landau damping demo](../../demos/alpine-stream/index.qmd#sec-stream-landau-options) enables overwrite and parses the command-line and environment settings in @tbl-openpmd-demo. Applications using `IOWriter` directly choose their own options.
 
 Overwrite deletes and recreates the entire directory after all MPI ranks agree on the settings and the writer validates registration. Use only a dedicated directory with exclusive access. A replacement requires a recognized `ippl-series.txt` descriptor and a nonempty `ippl-backend.json` file. The directory itself and both files must be ordinary filesystem entries, without symbolic links. Empty or unrecognized directories, the working directory and its ancestors are protected.
 

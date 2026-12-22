@@ -12,8 +12,8 @@ Use @sec-profiling to measure runtime and memory use. The Stream interfaces let 
 
 | Goal | Interface | First example |
 |:---|:---|:---|
-| Inspect a live run, steer parameters or extract PNG and VTK files | `ippl::CatalystAdaptor` | [Penning trap](in-situ/index.qmd#sec-viz-penning) |
-| Write a series and read selected particle or mesh data | `ippl::IOWriter` and `ippl::IOReader` | [Landau damping](openpmd/index.qmd#sec-io-landau) |
+| Inspect a live run, steer parameters or extract PNG and VTK files | `ippl::CatalystAdaptor` | [Penning trap](../demos/alpine-stream/index.qmd#sec-stream-penning) |
+| Write a series and read selected particle or mesh data | `ippl::IOWriter` and `ippl::IOReader` | [Landau damping](../demos/alpine-stream/index.qmd#sec-stream-landau) |
 
 : Choosing a Stream interface. {#tbl-stream-interfaces}
 
