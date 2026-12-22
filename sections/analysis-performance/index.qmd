@@ -8,8 +8,13 @@ subtitle: "Performance evaluation, in-situ analysis and parallel I/O"
 #sec-analysis-performance > h1 { display: none; }
 </style>
 
-This chapter covers performance analysis, in-situ visualization and parallel particle and field output.
+Use @sec-profiling to measure runtime and memory use. The Stream interfaces let you inspect a simulation while it runs and save data for later analysis.
 
-- @sec-profiling: Profiling tools and memory events tracking.
-- @sec-in-situ: In situ analysis and visualization with ParaView Catalyst.
-- @sec-openpmd: Read and write particle and field data with openPMD or H5hut.
+| Goal | Interface | First example |
+|:---|:---|:---|
+| Inspect a live run, steer parameters or extract PNG and VTK files | `ippl::CatalystAdaptor` | [Penning trap](in-situ/index.qmd#sec-viz-penning) |
+| Write a series and read selected particle or mesh data | `ippl::IOWriter` and `ippl::IOReader` | [Landau damping](openpmd/index.qmd#sec-io-landau) |
+
+: Choosing a Stream interface. {#tbl-stream-interfaces}
+
+You can enable either interface or both. They share `ippl::ParticleAttributeSelection`, so each channel or species can export just the attributes it needs. See @sec-in-situ and @sec-openpmd for the C++ examples and [Stream tests](../tests/unit-tests/index.qmd#sec-stream-tests) to verify a build.

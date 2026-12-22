@@ -83,20 +83,30 @@ By instantiating unit tests for all possible combinations of execution spaces of
 
 
 
-## Running Unit tests
+## Run unit tests
 
-To run all unit tests, you can use the following script:
+Use CTest from the configured build directory. It supplies the MPI launcher, working directory and environment registered for each test.
 
 ```bash
-#!/bin/bash
-
-for file in `find $1/unit_tests -type f`
-do
-    if [[ -x "$file" ]]
-    then
-        $file
-    fi
-done
+ctest --test-dir build -L unit --output-on-failure
 ```
 
-The first argument needs to point to the directory where you built IPPL.
+## Test the Stream interfaces {#sec-stream-tests}
+
+`IPPL_ENABLE_UNIT_TESTS=ON` and `IPPL_ENABLE_FFT=ON` enable unit testing. CMake only registers Stream tests for enabled backends. To exercise both interfaces and the Alpine examples, configure with your usual dependency prefixes and the following options.
+
+```bash
+cmake -S . -B build -DIPPL_ENABLE_UNIT_TESTS=ON \
+  -DIPPL_ENABLE_FFT=ON -DIPPL_ENABLE_SOLVERS=ON \
+  -DIPPL_ENABLE_ALPINE=ON -DIPPL_ENABLE_CATALYST=ON \
+  -DIPPL_ENABLE_OPENPMD=ON -DIPPL_ENABLE_H5HUT=ON \
+  -DIPPL_OPENPMD_BACKENDS="HDF5;ADIOS2"
+cmake --build build -j 8
+ctest --test-dir build -L io --output-on-failure
+ctest --test-dir build -R '^Catalyst' --output-on-failure
+```
+
+Add `-N` to list the registered tests without running them. A configuration with all three features disabled has no Stream tests.
+
+- `unit_tests/Stream/IO` checks the configured file formats, readback, metadata and overwrite protection. `LandauDampingIOTest` also checks particle IDs through migration and the saved density after the FFT solve. The tests use one or two MPI ranks.
+- `unit_tests/Stream/InSitu` checks field snapshots, optional transforms, spatial domains, installed resources and the Penning density. The C++ tests load a small Catalyst implementation that captures the published data. With Python available, `CatalystPipelineOptions` also checks the supplied pipeline's extraction settings and filenames. These checks run without a ParaView GUI. For a rendering check, run the [Penning trap example](../../analysis-performance/in-situ/index.qmd#sec-viz-penning).

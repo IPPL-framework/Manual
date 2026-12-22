@@ -61,6 +61,15 @@ srun ./<Executable> Nx Ny Nz Np Nt <solver> <lbthres> <stepper> [preconditioner 
 
 Landau damping is documented in detail below because it is the smallest complete walkthrough. The other managers override the same hooks—`pre_run()`, `initializeParticles()`, `advance()`, and `dump()`—while reusing `AlpineManager` for deposition, gather, solver dispatch, and load balancing.
 
+### Stream demos {#sec-alpine-stream}
+
+The executables in `demos/alpineStream/` reuse the Alpine managers. Enable `IPPL_ENABLE_ALPINE`, `IPPL_ENABLE_SOLVERS` and `IPPL_ENABLE_FFT` along with the feature you want to try.
+
+- [`LandauDampingIO`](../../analysis-performance/openpmd/index.qmd#sec-io-landau) adds particle or field output to `LandauDamping`. Enable openPMD or H5hut. All I/O arguments are optional.
+- [`PenningTrapInSitu`](../../analysis-performance/in-situ/index.qmd#sec-viz-penning) adds Catalyst to `PenningTrap`. Enable Catalyst at build time and select Live, PNG or VTK at runtime. The standard `PenningTrap` executable runs without visualization.
+
+The CIC and FEM deposition paths both call `AlpineManager::getDensity()` to compute the Euclidean norm of the solver input after normalization and any background subtraction. Each rank sums squares over its owned cells and an MPI reduction combines the results before the square root. With `--info 1`, the Penning demos write this value as `Rho_norm2` in `data/ParticleField_<ranks>_manager.csv`. It has no cell-volume weighting. The first CSV row describes initialization, so compare Catalyst cycle zero with the second data row.
+
 ### Landau damping in brief
 
 Landau damping is a classic kinetic-plasma test case: a small sinusoidal perturbation in particle density launches an electrostatic wave that decays in time because of resonant particle–wave interaction (no collisions required). `LandauDampingManager` sets a periodic box with $k_w=0.5$, perturbation amplitude $\alpha=0.05$, Maxwellian velocities, and positions sampled from $1+\alpha\cos(k_w x)$.

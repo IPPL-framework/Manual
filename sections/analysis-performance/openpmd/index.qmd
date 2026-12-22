@@ -29,7 +29,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DIPPL_PLATFORMS=SERIAL -DIPPL_ENABLE_OPENPMD=ON \
   -DIPPL_ENABLE_ALPINE=ON -DIPPL_ENABLE_SOLVERS=ON \
   -DIPPL_ENABLE_FFT=ON
-cmake --build build -j 8 --target LandauDampingStream
+cmake --build build -j 8 --target LandauDampingIO
 ```
 
 For both openPMD formats, use `-DIPPL_OPENPMD_BACKENDS="HDF5;ADIOS2"`. You can enable H5hut in the same build. Use compatible MPI installations for IPPL and its I/O dependencies. HDF5 output needs parallel HDF5.
@@ -39,25 +39,29 @@ For both openPMD formats, use `-DIPPL_OPENPMD_BACKENDS="HDF5;ADIOS2"`. You can e
 ::: {.callout-warning}
 ## The Landau demo replaces previous output
 
-`LandauDampingStream` enables overwrite by default. Running it again deletes the entire verified IPPL series directory, including any other files you put there. Use `--no-overwrite` to stop if the directory exists or choose a fresh path with `--output-dir`. Give simultaneous runs separate directories.
+`LandauDampingIO` enables overwrite by default. Running it again deletes the entire verified IPPL series directory, including any other files you put there. Use `--no-overwrite` to stop if the directory exists or choose a fresh path with `--output-dir`. Give simultaneous runs separate directories.
 :::
 
-From the IPPL source directory, run two steps with 4,096 particles on an $8^3$ grid.
+The executable formerly called `LandauDampingStream` is now `LandauDampingIO`. It accepts the usual Alpine arguments first. Supply preconditioner arguments after `LeapFrog` if the solver requires them, then append any I/O options. The particle count is global.
+
+From the IPPL source directory, run two steps with 4,096 particles on an $8^3$ grid. This needs no I/O flags.
 
 ```bash
-mpiexec -n 2 build/demos/alpineStream/LandauDampingStream \
+mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
   8 8 8 4096 2 FFT 1.0 LeapFrog
 ```
 
-The demo writes positions, velocities and particle IDs after each completed step. With openPMD/HDF5, this run creates `data/pmd/data_1.h5` and `data/pmd/data_2.h5`. BP5 shares the `data/pmd/` directory with HDF5, so switching between them can replace the previous series. H5hut uses `data/h5hut/`. Run the executable with `--help` to see the default backend and path for your build.
+With `IPPL_USE_STANDARD_FOLDERS=ON`, use `build/bin/LandauDampingIO` instead. The demo writes positions, velocities and particle IDs after each completed step. With openPMD/HDF5, this run creates `data/pmd/data_1.h5` and `data/pmd/data_2.h5`. BP5 shares the `data/pmd/` directory with HDF5, so switching between them can replace the previous series. H5hut uses `data/h5hut/`. Run the executable with `--help` to see the default backend and path for your build.
 
 To keep the particle series and write fields in a separate run, choose a fresh directory. The demo stores its normalized electric field and charge density as dimensionless records. The length scale applies to the mesh coordinates.
 
 ```bash
-mpiexec -n 2 build/demos/alpineStream/LandauDampingStream \
+mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
   8 8 8 4096 2 FFT 1.0 LeapFrog --output-kind fields \
   --output-dir data/landau-fields --no-overwrite
 ```
+
+In the FFT example, `charge_density` stores the normalized density after subtracting the uniform background. The manager copies it before the solver reuses the density buffer to compute the gradient. The writer then saves that copy alongside the newly computed `electric_field`. Only field output needs this extra buffer. When adding output to your own solver, remember that the writer reads the bound field at `write()`. Preserve any values that the solver will overwrite before that call.
 
 | Optional argument | Default | Other choices |
 |:---|:---|:---|
@@ -78,7 +82,9 @@ Use `--output-dir` to choose the directory for a single run. Without this flag, 
 
 For collective operations, `--collective` overrides `IPPL_STREAM_COLLECTIVE`. With no overrides, the demo requests collective HDF5 data writes and uses collective metadata where supported. BP5 ignores this switch.
 
-The demo writes timing files to the working directory even when you change `--output-dir`. Save `io_summary.csv` between runs to compare complete timesteps with and without output. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure.
+For an I/O benchmark, `--no-solve` retains the usual initialization, then drifts particles at constant velocity. Using `none` in the solver position also skips solver setup, load balancing and the initial solve. Both modes advance time without depositing a new charge density during the loop. Use a physical solver without `--no-solve` for evolving fields.
+
+The demo writes timing files to the working directory even when you change `--output-dir`. Save `io_summary.csv` between runs and compare `step_max_s` for the slowest rank’s complete timestep with and without output. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure. The pre-solve density copy is part of the advance.
 
 ## Write and read a particle series {#sec-io-example}
 
@@ -180,7 +186,9 @@ mpiexec -n 2 ./build/particle_output
 
 A successful run returns zero. With two ranks, each iteration contains four particles. The saved records include `position`, `velocity` and `id`. The example reads two particles per rank because each rank wrote exactly two. The C++ writer protects existing output by default. Run this example in a fresh directory or choose a new output path for each run.
 
-## Select particle attributes
+## Select particle attributes {#sec-io-selection}
+
+The writer and [Catalyst particle channels](../in-situ/index.qmd#sec-viz-channels) both use `ippl::ParticleAttributeSelection`. Each writer and adaptor has its own selections. This lets you save a complete series while showing a smaller set of attributes live.
 
 `addParticles()` registers positions from `particles.R` automatically. Call `bind()` for each custom attribute you want to write. A binding borrows the attribute from the container. Excluded attributes need no binding.
 
@@ -368,6 +376,7 @@ This API saves particle and field records for analysis. A full restart also requ
 
 ## Examples in the IPPL source
 
-- `demos/alpineStream/LandauDampingStreamManager.h` integrates the writer into a simulation loop and shows both particle and field registration.
-- `unit_tests/Stream/IORoundTrip.cpp` exercises both backends, multiple species, changing particle counts, empty ranks and field regions.
+- `demos/alpineStream/LandauDampingIOManager.h` integrates the writer into a simulation loop and shows both particle and field registration.
+- `unit_tests/Stream/IO/IORoundTrip.cpp` exercises both backends, multiple species, changing particle counts, empty ranks and field regions.
+- `unit_tests/Stream/IO/LandauDampingIOTest.cpp` compares particle state and the pre-solve density with the saved records. See [running the Stream tests](../../tests/unit-tests/index.qmd#sec-stream-tests).
 - `src/Stream/IO/Metadata.h`, `IOWriter.h` and `IOReader.h` define the public data types and interfaces.
