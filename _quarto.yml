@@ -56,6 +56,7 @@ book:
       chapters:
         - sections/analysis-performance/profiling/index.qmd
         - sections/analysis-performance/in-situ/index.qmd
+        - sections/analysis-performance/openpmd/index.qmd
 
     - part: sections/tests/index.qmd
       chapters:
