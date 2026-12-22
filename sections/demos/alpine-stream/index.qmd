@@ -1,0 +1,114 @@
+---
+subtitle: "Save Landau damping data or visualize a Penning trap with Catalyst."
+---
+
+# alpineStream {#sec-demo-alpine-stream}
+
+The two executables in `demos/alpineStream/` reuse the [ALPINE simulations](../alpine/index.qmd). Choose the one that matches what you want to inspect.
+
+- [LandauDampingIO](#sec-stream-landau) writes a particle or field series for analysis with openPMD or H5hut.
+- [PenningTrapInSitu](#sec-stream-penning) publishes particles and fields to ParaView Catalyst for live viewing, PNG images or VTK output.
+
+Both examples use two MPI ranks, an $8^3$ grid and 4,096 particles **in total**. Run the commands from the IPPL source directory. Relative output paths start in the working directory. With `IPPL_USE_STANDARD_FOLDERS=ON`, replace `build/demos/alpineStream/` with `build/bin/`.
+
+## LandauDampingIO {#sec-stream-landau}
+
+Follow the [I/O build instructions](../../analysis-performance/openpmd/index.qmd#sec-io-landau) to enable openPMD or H5hut. The executable was previously called `LandauDampingStream`. It accepts the usual `LandauDamping` arguments followed by any preconditioner arguments and then the optional I/O flags.
+
+::: {.callout-warning}
+## The demo replaces an existing series
+
+By default, `LandauDampingIO` deletes the entire directory of a verified IPPL series before writing another one, including any unrelated files inside. Use `--no-overwrite` to reject an existing directory or choose a fresh path with `--output-dir`. Give simultaneous runs separate directories.
+:::
+
+### Save particles
+
+Run two steps with the default backend. No I/O flags are required.
+
+```bash
+mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
+  8 8 8 4096 2 FFT 1.0 LeapFrog
+```
+
+After each completed step, the demo writes positions, velocities and particle IDs for the `electrons` species. With openPMD/HDF5, look for `data/pmd/data_1.h5` and `data/pmd/data_2.h5`. BP5 also uses `data/pmd/`, so switching formats can replace the previous series. H5hut uses `data/h5hut/`. Run the executable with `--help` to check the default backend and path for your build.
+
+### Save fields {#sec-stream-landau-fields}
+
+Choose a separate directory to keep the particle series from the first run.
+
+```bash
+mpiexec -n 2 build/demos/alpineStream/LandauDampingIO \
+  8 8 8 4096 2 FFT 1.0 LeapFrog --output-kind fields \
+  --output-dir data/landau-fields --no-overwrite
+```
+
+The FFT solver reuses the density buffer. `LandauDampingIOManager::par2grid()` copies the normalized charge density after background subtraction and before the solve. At the end of the step, the writer saves that copy as `charge_density` alongside the newly computed `electric_field`. Only field output needs the extra buffer. Both records are dimensionless in this simulation. The length scale applies to the mesh coordinates.
+
+### Output options {#sec-stream-landau-options}
+
+| Optional argument | Default | Other choices |
+|:---|:---|:---|
+| `--output-dir` | Backend default | A dedicated series directory |
+| `--no-overwrite` | Off | Reject an existing directory |
+| `--io-backend` | First available | `openpmd-hdf5`, `openpmd-bp5` or `h5hut` |
+| `--output-kind` | `particles` | `fields` writes the electric field and charge density |
+| `--no-output` | Off | Skip the series and keep timing output |
+| `--no-solve` | Off | Drift particles at constant velocity for I/O benchmarks |
+| `--staging-mib` | `64` | Positive integer in MiB |
+| `--length-unit-si` | `1.0` | Metres per position or mesh unit |
+| `--time-unit-si` | `1.0` | Seconds per time unit |
+| `--collective` | Backend defaults | `all`, `data`, `metadata` or `none` for HDF5 |
+
+: Landau damping demo options. All I/O flags are optional. {#tbl-openpmd-demo}
+
+Use `--output-dir` to choose the directory for a single run. Without this flag, the demo reads `IPPL_IO_OUTPUT_DIR` first and falls back to `IPPL_OPENPMD_OUTPUT_DIR`. If both are unset or empty, the demo uses the backend default. The same overwrite rules apply to paths from the command line and the environment.
+
+For collective operations, `--collective` overrides `IPPL_STREAM_COLLECTIVE`. With no overrides, the demo requests collective HDF5 data writes and uses collective metadata where supported. BP5 ignores this switch.
+
+### Measure the cost of output {#sec-stream-landau-timing}
+
+Save `io_summary.csv` from the first run, repeat the same command with `--no-output` and compare `step_max_s` for each step. This measures the complete timestep on the slowest rank. The demo writes timing files in the working directory even when you change `--output-dir`. The `ioWrite` timer includes packing, host staging, backend writes and iteration closure. The advance includes the density copy for field output.
+
+For an I/O benchmark, `--no-solve` keeps the usual initialization and then drifts particles at constant velocity. Using `none` in the solver position also skips solver setup, load balancing and the initial solve. Neither mode deposits a new density during the loop. Use a physical solver with the default time stepping to study evolving fields.
+
+## PenningTrapInSitu {#sec-stream-penning}
+
+[Build with Catalyst and select the ParaView implementation](../../analysis-performance/in-situ/index.qmd#sec-viz-build) on every rank. `PenningTrapInSitu` accepts the same arguments as `PenningTrap`. The demo enables `IPPL_CATALYST_VIS` when it is unset and respects an explicit `OFF`. Live, PNG and VTK each default to `OFF`.
+
+### Save images and VTK datasets {#sec-stream-penning-extracts}
+
+Run three steps with both extractors enabled. No ParaView window is needed.
+
+```bash
+export IPPL_CATALYST_LIVE=OFF
+export IPPL_CATALYST_STEER=OFF
+export IPPL_CATALYST_PNG=ON
+export IPPL_CATALYST_VTK=ON
+mpiexec -n 2 build/demos/alpineStream/PenningTrapInSitu \
+  8 8 8 4096 3 FFT 1.0 LeapFrog --info 1
+```
+
+The default pipeline writes cycles 0, 1 and 2. Look for these files at cycle zero. Keep the companion VTK data directories with their index files.
+
+```text
+catalyst/
+  png_extracts/
+    ions_Particles_000000.png
+    penning_mesh_density_ScalarField_000000.png
+    penning_mesh_electrostatic_VectorField_000000.png
+  vtk_extracts/
+    ippl_ions_000000.vtpc
+    ippl_penning_mesh_000000.vtpd
+```
+
+To watch the simulation, follow the [ParaView Live connection steps](../../analysis-performance/in-situ/index.qmd#sec-viz-live) and rerun the executable with `IPPL_CATALYST_LIVE=ON`. Increase the step count to keep the run open longer. The demo publishes the `ions` and `penning_mesh` channels and registers no steerable parameters.
+
+### Check the density snapshot {#sec-stream-penning-density}
+
+`PenningTrapInSituManager::par2grid()` calls [`refresh("density")`](../../analysis-performance/in-situ/index.qmd#sec-viz-snapshots) after charge deposition, before the FFT solver reuses the field. After the gather, `grid2par()` exports this snapshot, the `electrostatic` field and the ions before the second velocity kick.
+
+With `--info 1`, the two-rank run appends diagnostics to `data/ParticleField_2_manager.csv`. Check the first frame against the rows for this run.
+
+1. Open `ippl_penning_mesh_000000.vtpd` and read the cell array `density`.
+2. Sum the squared values over all owned cells on all ranks, counting each cell once. Take the square root without weighting by cell volume.
+3. Compare the result with `Rho_norm2` in the **second data row**. The first row describes initialization. Catalyst cycle zero corresponds to the first timestep.

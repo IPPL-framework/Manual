@@ -61,6 +61,12 @@ srun ./<Executable> Nx Ny Nz Np Nt <solver> <lbthres> <stepper> [preconditioner 
 
 Landau damping is documented in detail below because it is the smallest complete walkthrough. The other managers override the same hooks—`pre_run()`, `initializeParticles()`, `advance()`, and `dump()`—while reusing `AlpineManager` for deposition, gather, solver dispatch, and load balancing.
 
+### Stream demos {#sec-alpine-stream}
+
+The [alpineStream demos](../alpine-stream/index.qmd) extend two ALPINE managers. Use [LandauDampingIO](../alpine-stream/index.qmd#sec-stream-landau) for particle or field output and [PenningTrapInSitu](../alpine-stream/index.qmd#sec-stream-penning) for Catalyst. The original `LandauDamping` and `PenningTrap` executables remain available.
+
+The CIC and FEM deposition paths both call `AlpineManager::getDensity()` to compute the Euclidean norm of the solver input after normalization and any background subtraction. Each rank sums squares over its owned cells and an MPI reduction combines the results before the square root. With `--info 1`, the Penning demos write this value as `Rho_norm2` in `data/ParticleField_<ranks>_manager.csv`. It has no cell-volume weighting. The [Penning trap snapshot check](../alpine-stream/index.qmd#sec-stream-penning-density) explains how to match the CSV rows to Catalyst frames.
+
 ### Landau damping in brief
 
 Landau damping is a classic kinetic-plasma test case: a small sinusoidal perturbation in particle density launches an electrostatic wave that decays in time because of resonant particle–wave interaction (no collisions required). `LandauDampingManager` sets a periodic box with $k_w=0.5$, perturbation amplitude $\alpha=0.05$, Maxwellian velocities, and positions sampled from $1+\alpha\cos(k_w x)$.

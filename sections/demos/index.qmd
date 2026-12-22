@@ -11,6 +11,7 @@ subtitle: "Applications and Demos of IPPL"
 This chapter showcases various applications and demonstrations built using the IPPL framework.
 
 - @sec-alpine-manager-hierarchy: The ALPINE application manager hierarchy and PIC mini applications.
+- [alpineStream](alpine-stream/index.qmd) shows how to save Landau damping data and visualize the Penning trap with Catalyst.
 - @sec-demo-alpine-pif: Demonstration of the Particle in Fourier Method.
 - @sec-demo-cosmology: Cosmology and structure formation.
 - @sec-demo-collisions: Approaches to integrate coulomb collisions into PIC.

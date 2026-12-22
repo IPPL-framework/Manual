@@ -39,6 +39,9 @@ The relevant options of IPPL are
 - `IPPL_ENABLE_TESTS`, default `OFF`
 - `IPPL_ENABLE_UNIT_TESTS`, default `OFF`
 - `IPPL_ENABLE_ALPINE`, default `OFF`
+- `IPPL_ENABLE_CATALYST`, default `OFF`. Enable [in situ visualization and steering](../../analysis-performance/in-situ/index.qmd#sec-viz-build).
+- `IPPL_ENABLE_OPENPMD` and `IPPL_ENABLE_H5HUT`, both default `OFF`. Enable either or both for [parallel I/O](../../analysis-performance/openpmd/index.qmd).
+- `IPPL_OPENPMD_BACKENDS`, default `HDF5`. Set `ADIOS2` for BP5 or `"HDF5;ADIOS2"` for both openPMD formats.
 - `IPPL_USE_ALTERNATIVE_VARIANT`, default `OFF`. Can be turned on for GPU builds where the use of the system-provided variant doesn't work.  
 - `IPPL_ENABLE_SANITIZER`, default `OFF`
 - `IPPL_ENABLE_SCRIPTS`, default `OFF`

@@ -1,149 +1,75 @@
 ---
-subtitle: "In situ analysis, visualization, data extraction, and parameter steering with ParaView Catalyst."
+subtitle: "Publish particles and fields, save extracts and steer a running simulation."
 ---
 
-# In Situ {#sec-in-situ}
+# In situ visualization with Catalyst {#sec-in-situ}
 
-IPPL provides optional in situ visualization and steering through the
-[ParaView Catalyst](https://catalyst-in-situ.readthedocs.io/) 2 API. Simulation data is
-described with Conduit Blueprint and handed directly to a Catalyst implementation while the
-simulation is running. This avoids writing a complete simulation state merely to visualize it.
+Use ParaView Catalyst to inspect a running simulation, save PNG images or VTK datasets, or adjust parameters through ParaView Live. For records that you can read back into an application, see @sec-openpmd. The two interfaces share a particle selection policy and can run independently.
 
-The integration currently supports:
+Start with [the Penning trap example](../../demos/alpine-stream/index.qmd#sec-stream-penning) or [register channels in your own code](#sec-viz-channels). The [runtime options](#sec-viz-runtime) configure the supplied Python pipeline. Applications with their own input language can [pass a pipeline directly](#sec-viz-pipeline).
 
-- live visualization in a ParaView client;
-- automatic PNG extraction;
-- VTK partitioned-dataset extraction for post-processing;
-- interactive steering through a generated ParaView proxy; and
-- one-, two-, and three-dimensional particle and field data.
+## Build and runtime resources {#sec-viz-build}
 
-## Internal Architecture
+Configure from the IPPL source directory with your usual toolchain and dependency prefixes. The Alpine, solver and FFT options enable the demo.
 
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DIPPL_PLATFORMS=SERIAL -DIPPL_ENABLE_CATALYST=ON \
+  -DIPPL_ENABLE_ALPINE=ON -DIPPL_ENABLE_SOLVERS=ON \
+  -DIPPL_ENABLE_FFT=ON
+cmake --build build -j 8 --target PenningTrapInSitu
+```
+
+IPPL looks for an installed Catalyst SDK and otherwise fetches it with MPI support. The default version is 2.1.0. Use `-DCatalyst_DIR=/prefix/lib/cmake/catalyst-2.1` or `CMAKE_PREFIX_PATH` to select an installation. The spellings `catalyst_DIR` and `CATALYST_DIR` also work. Use `-DCatalyst_VERSION=git.v2.1.0` to request a source revision.
+
+The SDK supplies the interface. For rendering and Live, select a compatible ParaView Catalyst implementation on every MPI rank. IPPL, Catalyst and ParaView must use compatible MPI libraries. Set the path to the directory containing the implementation. Some installations use `lib64` in place of `lib`.
+
+```bash
+export PV_PREFIX=/path/to/ParaView
+export CATALYST_IMPLEMENTATION_NAME=paraview
+export CATALYST_IMPLEMENTATION_PATHS="$PV_PREFIX/lib/catalyst"
+```
+
+Link applications to `IPPL::ippl`. The `ippl_catalyst_resources` target stages scripts and YAML in `<build>/share/ippl/catalyst_scripts`. Installation places them under `<prefix>/share/ippl/catalyst_scripts` with the default layout. Keep the scripts together, including `ippl_steering.py`. For executables built with IPPL through FetchContent on Linux and macOS, the adaptor prefers resources relative to the installed executable when it finds that helper, then falls back to the build path.
+
+### Check the ParaView setup {#sec-viz-penning}
+
+Run the [PenningTrapInSitu extraction example](../../demos/alpine-stream/index.qmd#sec-stream-penning-extracts) to check the runtime library and pipeline without a GUI. The demo enables the adaptor by default. Select PNG, VTK or Live explicitly to see output.
+
+## Channels and object lifetimes {#sec-viz-channels}
+
+Register one channel per mesh or particle container. A mesh channel can carry several scalar or vector field arrays. Use `VisRegistryRuntime` only for parameters that the user can steer.
 
 ```{mermaid}
-flowchart TB
-  
-  P[Particle containers]
-  F[Scalar and vector fields]
-  S[Simulation Parameters]
-  VR[Visualization registry]
-  SR[Steering registry]
-
-  SR[Steering registry]
-  CA[CatalystAdaptor]
-  Ca[libCatalyst]
-  PVCa[ParaviewCatalyst]
-  PV[Paraview]
-
-  P --> VR
-  F --> VR
-  S <--> SR
-
-  VR --> CA
-  SR <--> CA
-
-  CA <-->|via. Conduit Blueprint| Ca
-  Ca <--> PVCa
-
-  PVCa --> PNG[PNG extracts]
-  PVCa --> VTK[VTK extracts]
-  PVCa --> PV[ParaView GUI Live Viuslization]
-  PVCa <--> SI[ParaView GUI Steering Interface]
-
-
+%%| label: fig-catalyst-channels
+%%| fig-cap: "IPPL visualization channels and optional steering registry."
+classDiagram
+    CatalystAdaptor "1" *-- "many" Channel
+    Channel <|-- MeshChannelT
+    Channel <|-- ParticleChannel
+    MeshChannelT "1" *-- "many" MeshFieldArrayBase
+    CatalystAdaptor --> VisRegistryRuntime : optional steering
+    CatalystAdaptor --> ParticleAttributeSelection : one policy per particle channel
 ```
 
-`CatalystAdaptor` owns the Catalyst lifecycle. A `VisRegistryRuntime` holds references to the
-objects that should be published or steered. At each `Execute()` call, the adaptor creates
-host-accessible snapshots, points Conduit at those owned buffers, calls Catalyst synchronously,
-and then applies returned steering values.
+The adaptor borrows particle containers, fields, meshes and layouts. Keep these objects alive at stable addresses until `Finalize()`. Register all channels and arrays before `Initialize()`, and call the lifecycle methods in the same order on every MPI rank. This Catalyst path uses `MPI_COMM_WORLD`.
 
-## Supported visualization data
+The first `Execute()` builds the Conduit tree and binds it to host buffers. A field snapshot can allocate its buffer earlier. Later calls reuse the buffers and rebuild the affected data when the local particle count or mesh size changes. Conduit borrows the buffer pointers. The simulation can resume after the synchronous `Execute()` returns.
 
-| C++ data | Catalyst/Conduit representation | Additional data arrays |
-|---|---|---|
-| `Field<T, Dim, ...>` with scalar `T` | Uniform mesh with scalar element data | `RankID` |
-| `Field<Vector<T, N>, Dim, ...>` with `N` from one to three | Uniform mesh with vector element data | `RankID` |
-| A particle container derived from `ParticleBaseBase` | Multimesh containing an unstructured point block and a domain-bounds helper block | `position`, `RankID`, optional `ParticleIDs`, and custom attributes |
+| IPPL source | Published data |
+|---|---|
+| Scalar field | Element array on a uniform mesh, with `RankID` |
+| Vector field | One mesh array with named vector components |
+| Particle container | Multimesh with `particles`, spatial domain blocks when available and an optional `transform` |
+| Particle attributes | Mandatory `position`, selected custom attributes, optional `ParticleIDs` and `RankID` |
 
-Fields and particles may have one, two, or three spatial dimensions. Custom particle attributes currently support scalar values and one- to three-component `ippl::Vector` values. 
+: Visualization data supported by the channel API. {#tbl-catalyst-data}
 
-Visualization data is staged on `Kokkos::HostSpace` (deep copied into host-accessible views) before Catalyst is called. These views remain alive until Catalyst has finished the current `Execute()` call.
+Spatial dimensions and vector lengths are one to three. Use scalar or `ippl::Vector` particle attributes. Expose individual components of custom structures as supported attributes. Attribute selection does not change simulation storage, particle ordering or numerical kernels.
 
+## Registering visualization data
 
-## Building IPPL with Catalyst
-
-The relevant requirements are:
-
-- CMake 3.26 or newer;
-- IPPL's normal dependencies;
-- a ParaView distribution that contains a compatible Catalyst Python implementation (these usually are included in the Linux binaries but not for Mac:(  ))
-
-<!-- (Catalyst -- like Kokkos and Heffte -- will be installed by the cmake during the build process.) -->
-
-Enable IPPL's in Situ libaray components by activating `IPPL_ENABLE_CATALYST` in the cmake:
-
-```bash
-cmake -S /path/to/ippl -B build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DIPPL_PLATFORMS=SERIAL \
-  -DIPPL_ENABLE_SOLVERS=ON \
-  -DIPPL_ENABLE_FFT=ON \
-  -DIPPL_ENABLE_CATALYST=ON 
-
-cmake --build build -j
-```
-
-IPPL first searches for a compatible Catalyst CMake package. If none is found, it fetches and builds Catalyst automatically. The default is Catalyst 2.1.0 with MPI enabled. A separately installed Catalyst package can be selected with either its package directory or installation prefix:
-
-```bash
-cmake -S /path/to/ippl -B build \
-  -DIPPL_ENABLE_CATALYST=ON \
-  -DCatalyst_DIR=/path/to/catalyst/lib/cmake/catalyst-2.1
-```
-
-`catalyst_DIR` and `CATALYST_DIR` are also accepted. To fetch a particular tag, branch, or commit, use a `git.` value, for example `-DCatalyst_VERSION=git.v2.1.0`. 
-
-::: {.callout-warning title="MPI compatibility"}
-IPPL, the Catalyst SDK, and the ParaView Catalyst implementation must use compatible MPI
-implementations. Mixing MPI libraries can produce load-time failures, hangs, or crashes even when
-the application linked successfully.
-:::
-
-### Runtime resources in build and install trees
-
-The Python pipelines and steering YAML file are runtime resources. A normal
-build copies them from `src/Stream/InSitu/catalyst_scripts` to:
-
-`
-<build-dir>/share/ippl/catalyst_scripts
-`
-
-This staging is part of the default build
-<!-- through the `ippl_catalyst_resources` target. -->
-Editing a source script causes the corresponding build-tree copy to be refreshed. 
-
-
-<!-- 
-`cmake --install` installs the same resources under:
-
-```text
-<install-prefix>/share/ippl/catalyst_scripts
-``` -->
-
-<!-- The generated build-tree and install-tree IPPL packages compile the appropriate resource path into the consumer target. Users should not copy or reference the source-tree scripts manually. The explicit staging target can be invoked when only the scripts need refreshing:
-
-```bash
-cmake --build build --target ippl_catalyst_resources
-``` -->
-
-
-
-
-
-## Integrating In Situ Analysis into an IPPL application
-
-Include the adaptor only in Catalyst-enabled code:
+Include the adaptor in code compiled with Catalyst support. Guard the calls with the same macro if the application also builds without Catalyst.
 
 ```cpp
 #ifdef IPPL_ENABLE_CATALYST
@@ -151,209 +77,258 @@ Include the adaptor only in Catalyst-enabled code:
 #endif
 ```
 
-The typical lifecycle is:
-
-1. create the adaptor and registries after IPPL has been initialized;
-2. register visualization and steering objects;
-3. call `Initialize()` once;
-4. call `Execute(cycle, time)` at each desired visualization point; and
-5. call `Finalize()` once before IPPL is finalized.
-
-
-### Particle attribute names and default coloring
-
-Give every custom particle attribute a descriptive name before adding it to its particle container. The specified attribute string will appear again when you wan't to set up visualization of particle in the ParaView client later on. For the
+Set `IPPL_CATALYST_VIS=ON` before creating the adaptor. The optional string labels the experiment. You can also construct `ippl::CatalystAdaptor catalyst;` without a name. In this fragment IPPL is initialized, `particles` is a particle container, and `rho` and `electricField` share `mesh` and `layout`. Their values must be valid before the first execution.
 
 ```cpp
-void registerAttributes() {
-    velocity.set_name("velocity");
-    electricField.set_name("electric_field");
-    charge.set_name("charge");
+ippl::CatalystAdaptor catalyst{"MySimulation"};
+auto meshChannel = catalyst.addMeshChannel<3>(
+    "mesh", mesh, layout, rho.getNghost(), false);
+meshChannel.addArray("density", rho)
+           .addArray("electric_field", electricField);
+catalyst.addParticleChannel("particles", particles);
 
-    // Registration order also determines the default PNG coloring preference.
-    this->addAttribute(velocity);
-    this->addAttribute(electricField);
-    this->addAttribute(charge);
+catalyst.Initialize();  // No steering registry needed with steering disabled.
+catalyst.Execute(0, 0.0);
+// Advance the simulation, then call Execute(iteration, time) at the chosen cadence.
+catalyst.Finalize();    // Before ippl::finalize().
+```
+
+Use unique channel names and distinct array names within each mesh. `refresh()` searches arrays by name across channels and stops at the first match, so use globally distinct names for arrays that need manual refresh. Fields on a shared mesh channel must have compatible geometry and layout. This example uses a three-dimensional `ippl::UniformCartesian<double, 3>` mesh. Registration does not transfer ownership.
+
+Particle channel registration uses `ippl::ParticleTraits` to determine scalar type and dimension. It recognizes common container templates such as `Particles<Layout, ...>` and `Particles<T, Dim>`. For a concrete, non-template container, provide a specialization at namespace scope after declaring the container.
+
+```cpp
+namespace ippl {
+template <>
+struct ParticleTraits<MyParticles> {
+    using value_type = double;
+    static constexpr unsigned DIMENSION = 3;
+};
 }
 ```
 
-The default particle PNG extractor selects the magnitude of first custom attribute (not `position`, `ParticleIDs`, or `RankID`) for coloring different particles. If no custom attribute is available, particles are rendered solid red. So register the most meaningful quantity first so the default script can work in you favour (or adapt the particle extraction script to your personal needs).
+Use the actual position scalar type and dimension. This trait is separate from selecting or naming particle attributes.
 
-
-### Creating registries
-
-A visualization/steering registry can be populated either through the factory or incrementally:
+Register each additional particle container under its own label. Insert these calls and any selection settings before `Initialize()`.
 
 ```cpp
-auto visualization = ippl::MakeVisRegistryRuntimePtr(
-    "density", particlesAndFields->getRho(),
-    "particles", particleContainer
-);
-
-visualization->add("electric_field", particlesAndFields->getE());
-
-auto steering = ippl::MakeVisRegistryRuntimePtr();
+catalyst.addParticleChannel("electrons", electrons);
+catalyst.addParticleChannel("ions", ions);
 ```
 
-Labels must be unique within a registry. Objects added by reference must outlive the registry; objects added as `std::shared_ptr` are kept alive by the registry. The adaptor retains shared pointers to both registries after `Initialize()`. Currently even if empty a steering registry must be submitted to the adaptor.
+### Particle attribute names and selection
 
-### Constructing and initializing the adaptor
-
-The constructor accepts an optional experiment name. It is used by the default PNG scripts to
-separate output from different applications, but is not otherwise required:
+Give each custom attribute a name when you register it with the particle container.
 
 ```cpp
-#ifdef IPPL_ENABLE_CATALYST
-ippl::CatalystAdaptor catalyst{"MySimulation"};
-// This is also valid:
-// ippl::CatalystAdaptor catalyst;
-
-catalyst.Initialize(visualization, steering);
-#endif
+// In the particle container constructor:
+velocity.set_name("velocity");
+charge.set_name("charge");
+this->addAttribute(velocity);
+this->addAttribute(charge);
 ```
 
-### Choosing the execution point
+The default policy, `ParticleAttributeSelection::all()`, publishes all registered attributes. The same class in `Stream/ParticleAttributeSelection.h` also controls [file output](../openpmd/index.qmd#sec-io-selection). The I/O writer additionally needs a binding with physical units for each selected custom attribute.
 
-During a timestep call `Execute()` only after all data intended for that frame is valid:
+| Policy | Custom attributes | Built-in particle IDs | Rank IDs |
+|---|---|---|---|
+| `all()` | All | If enabled in the container | Yes |
+| `minimal()` | None | No | No |
+| `minimal({"velocity", "charge"})` | Listed attributes | No | No |
+| `allExcept({"charge"})` | All except those listed | If enabled in the container | Yes |
+
+: Default particle selection behavior. Positions and required topology are always included. {#tbl-catalyst-selection}
+
+Set a policy for each channel that needs one before `Initialize()`. Here the electron channel exports velocity and IDs, while the ion channel omits charge and rank IDs.
 
 ```cpp
-#ifdef IPPL_ENABLE_CATALYST
+using Selection = ippl::ParticleAttributeSelection;
+catalyst.setParticleAttributeSelection(
+    "electrons", Selection::minimal({"velocity"}).withParticleIds());
+catalyst.setParticleAttributeSelection(
+    "ions", Selection::allExcept({"charge"}).withRankIds(false));
+```
+
+`withParticleIds(bool)` and `withRankIds(bool)` override the defaults in @tbl-catalyst-selection. Enabling ID output does not create IDs in a container that has them disabled. Pass `all()` to restore the default before initialization. `getParticleAttributeSelection(label)` returns the configured policy or `all()`.
+
+Use the exact name returned by `attribute.get_name()`. The C++ member may have a different name. Names passed to `minimal()` or `allExcept()` must exist in that container. Unknown names, ambiguous duplicates, empty selected names, slashes and reserved names (`position`, `ParticleIDs`, `RankID`) are rejected. Configure the same schema and selection on every rank, including empty ranks. Validation is collective at `Initialize()` and precedes data staging.
+
+Selection skips unwanted attribute exporters and host copies. Keep the names, attributes and policy fixed during the session. To change a selection, finalize, change the policy and initialize again. Existing channel registrations are retained.
+
+The default PNG pipeline discovers the arrays actually published. Particle coloring uses the first custom array reported by ParaView and takes the magnitude for vectors. Positions alone give a solid color. Do not rely on C++ registration order to select the coloring array across memory-space buckets or readers. Customize the main Python pipeline when a specific coloring rule is needed.
+
+### Field snapshots before a solve {#sec-viz-snapshots}
+
+A solver may reuse its input buffer before the next frame. Call `refresh()` immediately after computing the quantity you want to show. This copies the owned cells into the adaptor's host buffer. It works **before the first `Execute()`**. No extra initialization frame is needed.
+
+```cpp
+ippl::CatalystAdaptor catalyst;
+auto fields = catalyst.addMeshChannel<3>("mesh", mesh, layout);
+fields.addArray("density", rho, ippl::UpdatePolicy::Manual)
+      .addArray("electric_field", electricField);
+catalyst.Initialize();
+
+// Inside the time loop, on a step chosen for output
+depositCharge();
+catalyst.refresh("density");
+solveFieldEquation();  // May overwrite rho while computing electricField.
 catalyst.Execute(iteration, simulationTime);
-#endif
-```
 
-The call is synchronous. IPPL constructs the host snapshots before entering Catalyst, so normal
-simulation updates may safely continue after `Execute()` returns.
-
-If an algorithm overwrites or resets a registered field before the desired visualization point,
-capture it earlier with `rememberNow()`:
-
-```cpp
-scatterCIC(); //some method computing current density field
-
-#ifdef IPPL_ENABLE_CATALYST
-catalyst.rememberNow("density");
-#endif
-
-solveFieldEquation();  // may reset or reuse density storage
-
-#ifdef IPPL_ENABLE_CATALYST
-catalyst.Execute(iteration, simulationTime);
-#endif
-```
-
-`rememberNow(label)` creates and retains the host snapshot for that one channel until the next
-`Execute()`. The label must already be present in the initialized visualization registry. Use it
-only where necessary because it performs the data copy earlier and increases peak memory use.
-
-### Finalization
-
-```cpp
-#ifdef IPPL_ENABLE_CATALYST
+// After the time loop
 catalyst.Finalize();
-#endif
 ```
 
-Applications should protect against finalizing the same adaptor twice, especially when both an explicit shutdown path and a destructor perform cleanup.
+Here `depositCharge()` and `solveFieldEquation()` stand for application code. Use the array name in `refresh()`. If no capture exists, the first export reads the current field. The [Penning trap density check](../../demos/alpine-stream/index.qmd#sec-stream-penning-density) compares the first exported snapshot with the simulation diagnostic.
 
-## Steering
+| `ippl::UpdatePolicy` | Behavior |
+|:---|:---|
+| `Always` (default) | Read the field on every `Execute()`. An explicit capture supplies the next frame, then automatic updates resume. |
+| `Manual` | Retain the first values until the next `refresh()`. Multiple captures before a frame keep the latest values. |
+| `Static` | Capture once for a given local shape. Further calls to `refresh()` leave that snapshot unchanged. |
 
-Steering sends the current C++ values to ParaView and writes returned values back into the same
-registered objects. Functional interactive steering currently requires both
-`IPPL_CATALYST_LIVE=ON` and `IPPL_CATALYST_STEER=ON`.
+: Field update policies for `addArray()`. {#tbl-catalyst-update}
 
-Supported steerable types are:
+Rebuilding a channel preserves a compatible capture, including a nested mesh block. A change in local extents or ghost width requires a new capture. After repartitioning, refresh a manual field after deposition on the new layout, even if the local size happens to be unchanged. Particle arrays update on every execution independently of these policies.
 
-| Category | Types |
+### Domain bounds, mesh blocks and transforms
+
+For spatial particle layouts, `boundingbox` describes the simulation domain. When the layout exposes per-rank regions, `rankdomain` contains a cell for each rank's region with a `RankID` field. These bounds follow the layout even when the rank has no particles. They can be much larger than the current bunch.
+
+A mesh can also live inside a particle multimesh. Register the parent first. The script receives the block name as `beam/fields`.
+
+```cpp
+auto beam = catalyst.addParticleChannel("beam", particles);
+catalyst.addMeshBlock<3>("beam", "fields", mesh, layout)
+        .addArray("beam_density", rho);
+```
+
+By default `ippl::GeometryPolicy::Dynamic` rereads the block's origin and spacing. Use `ippl::GeometryPolicy::Static` as the last argument of `addMeshBlock()` for fixed geometry. This setting is independent of the array update policy. Keep `useGhostMasks=false` for interior-only export. With nonzero ghost layers, enabling masks expands the geometry while the field exporter copies only the interior.
+
+For moving reference frames, call `beam.setTransform(transform)` before the relevant `Execute()`. Supply an `ippl::TransformData` with `origin`, three rotation `rows`, `invOrigin` and `invRows`. Set all entries explicitly. The adaptor publishes the optional `transform` block only after the first call to `setTransform()`. The default pipeline extracts it when present. A custom filter can apply the transform to displayed coordinates. Simulation positions and vector components stay unchanged.
+
+## Runtime configuration {#sec-viz-runtime}
+
+Set environment variables before constructing the adaptor. Only the literal value `ON` enables a Boolean feature. For example, to save VTK datasets from a regular application, set both `IPPL_CATALYST_VIS=ON` and `IPPL_CATALYST_VTK=ON`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IPPL_CATALYST_VIS` | `OFF` | Master switch for the environment-based adaptor. The `PenningTrapInSitu` demo defaults to `ON`. |
+| `IPPL_CATALYST_LIVE` | `OFF` | Live connection to `localhost:22222` |
+| `IPPL_CATALYST_STEER` | `OFF` | Steering, active only with Live enabled |
+| `IPPL_CATALYST_PNG` | `OFF` | Main-pipeline PNG extraction for published particle/mesh arrays |
+| `IPPL_CATALYST_VTK` | `OFF` | Main-pipeline VTK extraction |
+| `IPPL_CATALYST_VERBOSITY` | IPPL info level | Override informational logging; level 4 enables detailed adaptor output |
+| `CATALYST_PIPELINE_PATH` | Installed `pipeline_default.py` | Existing custom main Python pipeline file |
+| `IPPL_PROXY_CONFIG_YAML` | Installed default YAML | Existing steering range/default file |
+| `IPPL_CATALYST_OUTPUT_DIR` | `./catalyst` | Base directory for the generated proxy and extracts |
+| `IPPL_CATALYST_PROXY_OPTION` | `ON` | `ON` generates XML. `OFF` reuses it if present. `PRODUCE_ONLY` stops after preparation. |
+| `IPPL_CATALYST_PROXY_PATH` | `<output-dir>/catalyst_proxy.xml` | Explicit existing proxy XML |
+
+: Runtime controls used by the current adaptor and default pipeline. {#tbl-catalyst-runtime}
+
+An explicit `IPPL_CATALYST_PROXY_PATH` must point to an existing file and takes priority over generation. `CATALYST_PROXYS_PATH` is its deprecated alias. `PRODUCE_ONLY` signals completion by throwing `IpplException` with `write_proxy_only_run` in the message. Handle that case in the application if you want a successful exit. Per-channel `CATALYST_EXTRACTOR_SCRIPT_<label>` overrides from the old registry implementation are no longer consumed by the channel initialization path. Set `CATALYST_PIPELINE_PATH` to customize extraction. Missing custom script/YAML paths fall back to staged defaults. ParaView and VTK warnings use their own logging and can still appear with low IPPL verbosity.
+
+| Enabled extraction | Output location |
 |---|---|
-| Numeric scalars | Arithmetic C++ types such as `int`, `float`, and `double` |
-| Controls | `bool` and the momentary `ippl::Button` |
-| Enumerations | `enum` and `enum class` |
-| Small vectors | `ippl::Vector<T, Dim>` with one to three components |
-| Arrays | `std::vector` of arithmetic values, booleans, buttons, enums, or IPPL vectors |
-| Compound values | Registered user structs and `std::vector` of registered structs |
+| VTK | `${IPPL_CATALYST_OUTPUT_DIR}/vtk_extracts/` |
+| PNG | `${IPPL_CATALYST_OUTPUT_DIR}/png_extracts/` |
+| Steering proxy | `${IPPL_CATALYST_OUTPUT_DIR}/catalyst_proxy.xml` |
 
-Nested structs are not supported. 
-<!-- Register only stable lvalues because Catalyst writes updates through the stored references. -->
+: Default pipeline output directories. {#tbl-catalyst-output}
 
-### Scalars, switches, and buttons
+Mesh VTK files use `ippl_<channel>_<timestep>.vtpd` and particle multimeshes use `.vtpc`. The default PNG extractor names each field image with its channel, array and field kind. It replaces slashes in nested channel names with underscores. See the [example filenames](../../demos/alpine-stream/index.qmd#sec-stream-penning-extracts). Choose a unique working directory for each run and put large extracts on scratch when running on a cluster.
+
+## Live visualization and extraction {#sec-viz-live}
+
+To connect to a local simulation with the default pipeline, follow these steps.
+
+1. Set `IPPL_CATALYST_VIS=ON` and `IPPL_CATALYST_LIVE=ON`.
+2. In a compatible ParaView client, choose **Catalyst → Connect** on port `22222`, then start the simulation.
+3. Extract the desired sources in the Pipeline Browser and apply representations and filters.
+
+ParaView’s Catalyst controls can pause the simulation. A compatible external client such as a trame application can also consume the Live sources. For steering, load the generated proxy XML through **Tools → Manage Plugins → Load New** before connecting, then use its controls and apply changes. Connect before the first execution when combining Live and PNG extraction. Interactive changes to views can also change the PNG results.
+
+For remote sessions, run a compatible `pvserver` in the allocated compute environment and forward its client/server port through the login node. The following commands assume the server and simulation share a host.
+
+```bash
+# On the allocated compute node
+mpiexec -n 1 pvserver --sp=11111
+
+# On the workstation
+ssh -N -L 11111:compute-node:11111 user@login-node
+paraview --server-url=cs://localhost:11111 --live=22222
+```
+
+The Catalyst pipeline uses `localhost:22222`, so the receiving server must be reachable there from the simulation. Check the installed ParaView version's `--help` and site instructions for rendering backend and remote Live support. PNG/VTK extraction does not require a GUI connection.
+
+## Interactive steering {#sec-viz-steering}
+
+For the environment-based adaptor, set `IPPL_CATALYST_VIS=ON`, `IPPL_CATALYST_LIVE=ON` and `IPPL_CATALYST_STEER=ON`. Steering requires Live and a non-null registry passed to `Initialize()`. Add the following bindings after registering your channels and before the first execution. Include `Stream/Steering/Button.h` at file scope if you use the button separately.
 
 ```cpp
 double electricScale = 30.0;
 int numberOfSteps = 1000;
 bool enableFeature = false;
 ippl::Button resetButton{false};
-
 auto steering = ippl::MakeVisRegistryRuntimePtr(
     "electric_scale", electricScale,
     "number_of_steps", numberOfSteps,
     "enable_feature", enableFeature,
-    "reset", resetButton
-);
+    "reset", resetButton);
+catalyst.Initialize(steering);
 ```
 
-An `ippl::Button` models a one-shot action rather than a persistent Boolean switch. In the ParaView interface both arre displayed as checkboxy, to retrigger a button you have to "uncheck" and "apply" befor triggering with "check", "apply" again.
-### Enumerations
+Registry labels must be unique. Keep referenced values alive until finalization. The registry retains objects passed as `std::shared_ptr`. The adaptor holds the steering registry during the session. After each synchronous `Execute()`, returned values are available in the registered C++ objects. The application decides how a changed parameter affects its physics. Read it at a consistent point on every rank. For example, validate `electricScale` before using it for the next field update. The adaptor accepts both the partitioned result returned by ParaView 6.1 and older direct field layouts.
 
-Register display names by enum type before `Initialize()` so ParaView can create a drop-down:
+Supported values include arithmetic scalars, `bool`, `ippl::Button`, enums, one- to three-component IPPL vectors and vectors of these values. Enums need the formatting helpers described below. Register individual members for structured parameters. Arrays may be resized by steering, so application code must not retain element references across a steering update.
+
+`Button` represents a momentary action. In the current ParaView checkbox interface, release and apply the control before pressing and applying it again. Its standalone header is `Stream/Steering/Button.h`. The proxy writer is declared in `Stream/Steering/ProxyWriter.h`. The adaptor includes both headers.
+
+### Enum metadata and structured parameters
+
+Declare enums and their formatting helpers at namespace scope. The adaptor logs enum values through stream insertion and, for enum arrays, an unqualified `to_string()` call. Put both helpers in the enum’s namespace so those calls can find them.
 
 ```cpp
-enum class SolverType {
-    FFT,
-    PCG,
-    FEM
-};
+#include <ostream>
+#include <string>
 
-ExperimentType experiment = ExperimentType::PenningTrap;
+namespace simulation {
+enum class SolverType { FFT, PCG, FEM };
+inline std::string to_string(SolverType value) {
+    switch (value) {
+    case SolverType::FFT: return "FFT";
+    case SolverType::PCG: return "PCG";
+    case SolverType::FEM: return "FEM";
+    }
+    return "unknown";
+}
+inline std::ostream& operator<<(std::ostream& out, SolverType value) {
+    return out << to_string(value);
+}
+}
+```
 
+Insert the following registrations before `Initialize(steering)` in the previous example.
+
+```cpp
+using simulation::SolverType;
+SolverType solver = SolverType::FFT;
 catalyst.RegisterEnumChoicesTyped<SolverType>({
-    {"FFT", SolverType::FFT},
-    {"PCG", SolverType::PCG},
-    {"FEM", SolverType::FEM}
-});
+    {"FFT", SolverType::FFT}, {"PCG", SolverType::PCG}, {"FEM", SolverType::FEM}});
+steering->add("solver", solver);
 
-steering->add("Solver Type", SolverType);
-```
-
-If no choices are registered, the current proxy writer falls back to a Boolean-style control, which is generally not useful for a multi-valued enum.
-
-### User-defined structs
-
-Register a struct layout once before adding an instance to the registry:
-
-```cpp
 struct SimulationParameters {
-    int steps;
-    double temperature;
-    bool enabled;
-    ippl::Button reset;
-    ippl::Vector<double, 3> offset;
-    SolverType Solver;
+    int steps_m = 100;
+    double temperature_m = 2.5;
 };
-
-ippl::CatalystAdaptor::RegisterStructMembers<SimulationParameters>(
-    "steps", &SimulationParameters::steps,
-    "temperature", &SimulationParameters::temperature,
-    "enabled", &SimulationParameters::enabled,
-    "reset", &SimulationParameters::reset,
-    "offset", &SimulationParameters::offset,
-    "Solver", &SimulationParameters::Solver
-);
-
-SimulationParameters parameters{
-    100, 2.5, true, ippl::Button{false}, {0.0, 0.0, 0.0},
-    SolverType::FFT
-};
-
-steering->add("simulation", parameters);
+SimulationParameters parameters;
+steering->add("simulation.steps", parameters.steps_m);
+steering->add("simulation.temperature", parameters.temperature_m);
 ```
-Plain `std::vector` labels are normalized internally with an `array:` prefix. It's size and values can dynamically be adjusted. Arrays can be resized through the ParaView steering interface. For Arrays of structs, each array component is listed seprately and shows all it's struct subcomponents.
 
+`RegisterStructMembers<T>(name, pointerToMember, ...)` exists, but whole-struct insertion into the current `VisRegistryRuntime` fails because its compile-time support check uses a runtime registration flag. The individual member bindings above avoid that path and provide the same named scalar controls. Whole structs, vectors of structs and nested structs are not working examples in this chapter.
 
-### Configuring steering ranges
-
-The default `proxy_default_config.yaml` is staged and installed with the Python scripts. Supply a
-custom file through `IPPL_PROXY_CONFIG_YAML`:
+Without enum metadata, the proxy writer falls back to a Boolean-style control. Vector labels receive an internal `array:` prefix. To replace the numeric ranges in `proxy_default_config.yaml`, point `IPPL_PROXY_CONFIG_YAML` at a file with this structure.
 
 ```yaml
 ranges:
@@ -366,329 +341,88 @@ ranges:
     max: 10.0
 ```
 
-`min`, `max`, and `default` are optional numeric values. For normal scalar steering parameter, the already present initial value in a variable, will show up in the interface (default should have no effect for this type of steering parameters). Instead the default value should be specified for arrays, since it will be used for new entries that are dynamically added. Further specifying a min max range, will trigger a slider widget inside the paraview steering interface if possible.
+`min`, `max` and `default` are optional. Existing scalar values initialize their controls. Array defaults apply when new entries are added. Ranges can enable sliders when the ParaView widget supports them.
 
-## Runtime configuration
+## Configure a pipeline in C++ {#sec-viz-pipeline}
 
-There are different mandatory and optional runtime configurations, which have to be set via. Environment Variables to configure the runtime behaviour of the IPPL Catalyst components.
+Use `ippl::CatalystAdaptor::Pipeline` when the application chooses its own Python script, output directory and controls. For example, an application can read these settings from its input file. Provide both paths explicitly. Every rank must be able to read the script and access the output directory.
 
-### Selecting the ParaView Catalyst implementation
+```cpp
+ippl::CatalystAdaptor::Pipeline pipeline;
+pipeline.script = "scripts/beam.py";
+pipeline.outputDirectory = "results/beam";
+pipeline.live = true;
+pipeline.png = true;
+pipeline.arguments = {"--stride", "10"};
 
-One has to link Catalyst with a valid backend (ParaView Catalyst), at runtime. For this we just have to point Catalyst to the backend implementation shipped with a ParaView distribution (easiest to add this to a run.sh bas script).
- 
-
-```bash
-export PV_PREFIX=/path/to/ParaView
-export CATALYST_IMPLEMENTATION_NAME=paraview
-export CATALYST_IMPLEMENTATION_PATHS="${PV_PREFIX}/lib64/catalyst"
+ippl::CatalystAdaptor catalyst{pipeline};
+catalyst.addParticleChannel("beam", particles);
+catalyst.Initialize();
+catalyst.Execute(iteration, simulationTime);
+catalyst.Finalize();
 ```
 
-Some distributions use `lib` instead of `lib64`. Use the directory that actually contains the
-ParaView Catalyst implementation.
+`scripts/beam.py` is an application-supplied script. It must implement `--stride` for this example. IPPL appends `arguments` after its own arguments, including `--channel_names`, `--channel_types`, `--channel_ghosts`, `--live`, `--png`, `--steer` and `--extracts_output_dir`. The last points to `<outputDirectory>/vtk_extracts`. The Python script decides which views and extractors to create.
 
+Passing a `Pipeline` enables the adaptor even if `IPPL_CATALYST_VIS` is unset or `OFF`. Its `live`, `png` and `steer` members default to `false` and take precedence over their environment variables. This constructor sends `--VTKextract OFF` and has no VTK switch. For the supplied pipeline with VTK extraction, use the environment-based constructor. The Catalyst implementation and IPPL verbosity still come from the environment.
 
-<!-- 
-Not true i think?...The implementation and its Python libraries must also be visible to the dynamic loader. In some cases this might has to be handled manually/separately by adding.
+### Fixed scalar controls
 
-```bash
-export LD_LIBRARY_PATH="${PV_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-``` -->
+For an application with a fixed set of scalar controls, set `live` and `steer` to `true` before constructing the adaptor. For example, replace the construction and initialization above with the following fragment.
 
-Most installations need no additional setting. But in some cases the correct Python libraries must also be visible to the dynamic loader. If loading fails specifically because the bundled Python library cannot be resolved, preload the exact library shipped by that ParaView build:
+```cpp
+double electricScale = 1.0;
+pipeline.live = true;
+pipeline.steer = true;
+pipeline.steeringLabels["scale"] = {
+    "Electric field scale", "Multiplier for the applied field"};
+auto steering = ippl::MakeVisRegistryRuntimePtr("scale", electricScale);
 
-```bash
-export LD_PRELOAD="${PV_PREFIX}/lib/libpython3.12.so.1.0${LD_PRELOAD:+:${LD_PRELOAD}}"
+ippl::CatalystAdaptor catalyst{pipeline};
+catalyst.addParticleChannel("beam", particles);
+catalyst.Initialize(steering);
 ```
 
-<!-- `CATALYST_IMPLEMENTATION_PATHS` only locates the Catalyst implementation; it does not change the system dynamic loader's search for transitive dependencies such as `libpython`. Do not hard-code Python 3.12 unless that is the version present in the selected ParaView distribution. -->
+Each key maps a registry name to a display label and help text. If `steeringLabels` is nonempty, it must cover every registered control and all controls must be scalars. Leave it empty for the general steering interface, including vectors, arrays and enums.
 
-### IPPL variables
+With steering active, the adaptor generates `<outputDirectory>/catalyst_proxy.xml` and supplies `--ippl-steering-dir` to the script. An application pipeline can add this directory to `sys.path`, import `create_scalar_controls` from `ippl_steering` and retain the returned proxy. This connects the scalar edits to the result channel read by IPPL. The explicit pipeline uses its own proxy settings and ignores the proxy path and YAML environment overrides.
 
-All of the following can be set optionally to change the IPPL insitu behaviour.
+## Performance, errors and migration
 
-#### Basic
+Use the normal IPPL timers `channelExecute`, `catalyst_execute`, `execSteerVisitor` and `fetchSteerParameters`. `channelExecute` measures regular channel updates. The first tree construction and explicit `refresh()` calls occur outside that timer. Measure the whole `Execute()` call when assessing total integration overhead. Compare complete simulation timesteps after initialization, at the intended visualization cadence.
 
-| Variable | Values | Default | Effect |
-|---|---|---|---|
-| `IPPL_CATALYST_VIS` | `ON`, `OFF` | `ON` | Master runtime switch. When off, adaptor lifecycle calls return without invoking Catalyst. |
-| `IPPL_CATALYST_LIVE` | `ON`, `OFF` | `OFF` | Enable the Catalyst Live connection on `localhost:22222`. |
-| `IPPL_CATALYST_STEER` | `ON`, `OFF` | `OFF` | Generate and exchange steering channels. Interactive steering also requires live mode. |
-| `IPPL_CATALYST_PNG` | `ON`, `OFF` | `OFF` | Attach the default PNG extractor script for every visualization registry entry. |
-| `IPPL_CATALYST_VTK` | `ON`, `OFF` | `OFF` | Attach VTK extractors in the main pipeline. |
-| `IPPL_CATALYST_GHOST_MASKS` | `ON`, `OFF` | `OFF` | Include halo cells and mark them with `vtkGhostType`; when off, halo cells are removed before publication. |
-| `IPPL_CATALYST_VERBOSITY` | integer | global IPPL info level | Override the Catalyst informational output level. Most Catalyst informational messages are emitted at level 4, so setting this to 3 or below drastically reduced logging regarding in situ components. |
+Select only needed attributes, group related fields on one mesh channel, and use field policies appropriately. On steps you skip, omit both `refresh()` and `Execute()` to avoid the capture and rendering costs. All ranks must make the same decision. Steering updates are also exchanged only at executions. Particle positions are always copied. For a device field, IPPL makes a temporary host mirror and copies the owned cells into the retained buffer. Conduit uses that buffer directly.
 
-
-
-Only the literal value `ON` enables a Boolean feature. `IPPL_CATALYST_VIS` is the exception: every
-value other than `OFF` leaves visualization enabled.
- 
-`IPPL_CATALYST_VERBOSITY` explicitly overrides `--info`. If it is unset, `--info 0` through `--info 3` suppress IPPL Catalyst information and `--info 4` or higher displays it.  Warnings and errors, including those emitted internally by ParaView or VTK, are not informational messages and may still appear at lower levels.
-
-#### Advanced
-
-The following more advance option may also be changed. 
-
-| Variable | Values | Default | Effect |
-|---|---|---|---|
-| `CATALYST_PIPELINE_PATH` | file path | installed `pipeline_default.py` | Override the main Catalyst Python pipeline. |
-| `CATALYST_EXTRACTOR_SCRIPT_<label>` | file path | extractor selected by data type | Override the PNG extractor for one visualization registry label. |
-| `IPPL_PROXY_CONFIG_YAML` | file path | installed default YAML | Override steering ranges and defaults. |
-| `IPPL_CATALYST_OUTPUT_DIR` | path | `./catalyst` | Directory used for generated adaptor artifacts (currently only the steering proxy XML). |
-| `IPPL_CATALYST_PROXY_OPTION` | `ON`, `OFF`, `PRODUCE_ONLY` | `ON` | Generate and use the proxy, reuse only an existing default proxy, or generate it and stop before the simulation run. |
-| `IPPL_CATALYST_PROXY_PATH` | file path | `<output-dir>/catalyst_proxy.xml` | Use an existing proxy XML at an explicit path instead of generating the default file. |
-
-Be aware that changing these advanced settings mindlessly can easily crash the working insitu default.
-
-
-### Output locations
-
-The default scripts currently produce output relative to the simulation's working directory:
-
-| Output | Location or pattern |
+| Old usage | Current usage |
 |---|---|
-| Generated steering proxy | `${IPPL_CATALYST_OUTPUT_DIR}/catalyst_proxy.xml` |
-| PNG images | `data_png_extracts_<experiment-name>/` |
-| Scalar and vector field VTK data | `data_vtk_extracts_*/ippl_<channel>_<timestep>.vtpd` |
-| Particle VTK data | `data_vtk_extracts_*/ippl_<channel>_<timestep>.vtpc` |
+| Visualization registry of fields/containers | `addMeshChannel(...).addArray(...)`, `addParticleChannel(...)` |
+| `Initialize(visualization, steering)` | `Initialize(steering)` or `Initialize()` |
+| General `rememberNow(channel)` snapshot | `refresh(arrayName)` as soon as the field is ready, even before the first execution. `rememberNow` remains an alias. |
+| `Stream/InSitu/ProxyWriter.h` | `Stream/Steering/ProxyWriter.h` |
+| Per-channel PNG script override | Custom main pipeline through `CATALYST_PIPELINE_PATH` |
 
-At present, `IPPL_CATALYST_OUTPUT_DIR` does not redirect PNG or VTK extracts. 
+: Changes needed when migrating from the former registry API. {#tbl-catalyst-migration}
 
-## Visualization workflows
+If a channel is missing or stale, check registration before initialization, object lifetimes, the execution point, attribute selection and field update policy. A misspelled selection name fails collectively at initialization. A missing refresh array name emits a warning. Check the [snapshot policy](#sec-viz-snapshots) after layout or ghost-width changes. Use `--info 4` or `IPPL_CATALYST_VERBOSITY=4` to inspect the Conduit tree at cycle zero.
 
-The modes can be combined, although running live visualization, steering, PNG extraction, and VTK extraction together increases runtime and memory overhead. But be aware that from the ParaView GUI the PNG extractors can be directly manipulated (which can "ruin them"), if live is enabled.
+For load failures, inspect linked MPI and Python libraries and select a consistent ParaView installation. Do not hard-code a Python preload from another distribution. If steering controls do not return values, check both Live and steering switches, the non-null registry, enum metadata and the loaded proxy. An empty steerable vector may cause a ParaView zero-size warning until an element is added.
 
+The [Stream tests](../../tests/unit-tests/index.qmd#sec-stream-tests) check published data without rendering. To check the actual ParaView implementation, run the [Penning trap example](../../demos/alpine-stream/index.qmd#sec-stream-penning) and inspect the resulting images and VTK datasets.
 
-### Live ParaView connection
+## Source guide
 
-1. Set `IPPL_CATALYST_LIVE=ON` and start the simulation.
-2. Open the same compatible ParaView distribution used by    `CATALYST_IMPLEMENTATION_PATHS`. In ParaView, choose **Catalyst → Connect**, use host `localhost` and port `22222`, and connect.
-4. Extract the desired Catalyst sources in the Pipeline Browser.
-5. Apply normal ParaView representations, filters, and color maps.
+| File under `src/Stream/` | Purpose |
+|:---|:---|
+| `InSitu/CatalystAdaptor.h` and `.hpp` | Lifecycle, pipelines, channel registration and particle selection validation |
+| `InSitu/Channel.h` and `.hpp` | Field staging, update policies, geometry and particle handles |
+| `ParticleAttributeSelection.h` | Shared selection policy for I/O and Catalyst |
+| `Registry/VisRegistryRuntime.h` and `.hpp` | Steering registry and visitors |
+| `Steering/Button.h` and `Steering/ProxyWriter.h` | Momentary controls and XML generation |
+| `InSitu/CatalystAdaptorSteering.hpp` | Steering publication and write-back |
+| `InSitu/catalyst_scripts/` | `pipeline_default.py`, `ippl_steering.py` and the default range file |
 
-(steps 1 and 2 can also be interchanged)
+: Catalyst implementation and supporting files. {#tbl-catalyst-sources}
 
-The simulation can be paused from the Catalyst controls in ParaView. 
+In `demos/alpineStream/`, see `PenningTrapInSitu.cpp` for startup and `PenningTrapInSituManager.h` for the capture and export sequence. For a second channel example, `demos/fel/FreeElectronLaserManager.h` publishes `EField` and `Bfield` on `fel_mesh` and registers `Particles`. It passes an empty steering registry. See [interactive steering](#sec-viz-steering) for an example with editable values.
 
-For steering, load the generated `catalyst_proxy.xml` inside the ParaView GUI before connecting to Catalyst :
-
-1. choose **Tools → Manage Plugins → Load New**;
-2. select `${IPPL_CATALYST_OUTPUT_DIR}/catalyst_proxy.xml`;
-3. optionally enable **Auto Load** for later sessions; and
-4. connect to the live simulation with both `IPPL_CATALYST_LIVE=ON` and
-   `IPPL_CATALYST_STEER=ON`.
-
-Be aware that if on startup the Plugin auto load can't find the configured proxy file no mlonger at the specified location (because e.g you removed the file), ParaView may remove its stale plugin entry and the file must be loaded again manually.
-Further if the proxy file changed while the GUI remained open, you should either reload the plugin manually or by restarting the GUI.
-
-
-### PNG extraction
-
-Set:
-
-```bash
-export IPPL_CATALYST_PNG=ON
-```
-
-The default scalar-field, vector-field, and particle scripts create one image per Catalyst execution. To suppress PNG extraction for one registry entry without recompiling, point its script override at the installed empty extractor e.g:
-
-```bash
-export CATALYST_EXTRACTOR_SCRIPT_particles="/path/to/build/share/ippl/catalyst_scripts/catalyst_extractors/png_ext_empty.py"
-```
-`particles` here represents an exact registry label (we will look for a more elegant solution in upcoming updates).
-
-### VTK extraction
-
-Set:
-
-```bash
-export IPPL_CATALYST_VTK=ON
-```
-
-The main pipeline writes field meshes as VTPD files and particle multimeshes as VTPC files. Open the generated files in ParaView for post-processing. 
-
-<!-- 
-### External Trame clients
-
-The live sources and generated steering proxy can be consumed by a compatible external Trame application. We currently consider a trame based IPPL companion client, for which we have some buggy prototypes :D  -->
-
-
-
-## Remote live visualization
-
-PNG and VTK extraction work remotely without a GUI connection. For interactive visualization with ParaView 6.0 and newer, a common cluster arrangement is:
-
-1. allocate a compute node;
-2. load a ParaView server build and an MPI stack compatible with IPPL;
-3. start `pvserver` on the compute node;
-4. forward the server port through the login node; and
-5. connect a matching local ParaView client before launching the simulation on the same compute
-   node.
-
-For example, on the compute node:
-
-```bash
-mpiexec pvserver --sp=11111
-
-# For GPU GL rendering backend ...
-# mpiexec pvserver --sp=11111 --system-mpi --mesa
-# in general see "pvserver --help" for possible configurations.
-```
-
-From one local terminal, forward the server port:
-
-```bash
-ssh -N -L 11111:compute-node:11111 user@login-node
-```
-
-Then connect the client from another local terminal:
-
-```bash
-paraview --server-url=cs://localhost:11111 --live=22222
-```
-
-Then run the Catalyst-enabled simulation on the compute node. `pvserver` listens for the primary Catalyst connection on port 22222, while the local client communicates through the forwarded server port.
-
-::: {.callout-warning title="ParaView 5.X pvserver and rendering backends"}
-Older ParaVew version handle pvserver renderng backends slighlty different (e.g. via shipping of different Headless server binaries). So we generally recommend using version 6.0 and newer, where all of this was combined into a single binary.
-:::
-
-## Complete run example
-
-The Alpine `PenningTrap` demo is instrumented with density, particles, and electric-field channels.
-A small local run can be configured as follows:
-
-```bash
-export PV_PREFIX=/path/to/ParaView
-export CATALYST_IMPLEMENTATION_NAME=paraview
-export CATALYST_IMPLEMENTATION_PATHS="${PV_PREFIX}/lib/catalyst"
-export LD_LIBRARY_PATH="${PV_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-
-export IPPL_CATALYST_VIS=ON
-export IPPL_CATALYST_LIVE=OFF
-export IPPL_CATALYST_STEER=OFF
-export IPPL_CATALYST_PNG=ON
-export IPPL_CATALYST_VTK=OFF
-export IPPL_CATALYST_OUTPUT_DIR="${PWD}/catalyst"
-
-mpiexec -n 2 build/demos/alpine/PenningTrap \
-  32 32 32 10000 10 FFT 0.01 LeapFrog \
-  --overallocate 1.0 --info 4
-```
-
-The `FreeElectronLaser` demo publishes particles, electric field, and magnetic field. Both demos
-show the current registry/adaptor lifecycle in application code. Catalyst-specific blocks remain
-guarded by `IPPL_ENABLE_CATALYST`, so the applications can also be built against an IPPL
-configuration without in situ support.
-
-## Performance and profiling
-
-Catalyst execution may dominate short simulation steps. The principal costs are device-to-host/layout-conversion copies, optional early snapshots from `rememberNow()`, ParaView pipeline execution, rendering, and file output. Live mode and steering also incur work even when the client does not currently display a source.
-
-IPPL records the following timers when their paths are exercised:
-
-- `catalyst_execute`;
-- `execVizVisitor`;
-- `execSteerVisitor`; and
-- `fetchSteerParameters`.
-
-They are reported with the normal IPPL timing output. For performance runs, register only needed
-channels, disable unused modes, and avoid `rememberNow()` where `Execute()` can be placed directly
-after the data is produced.
-
-## Troubleshooting
-
-### Multiple MPI libraries are loaded
-
-Inspect the executable and the ParaView implementation with `ldd` or the platform equivalent.
-Rebuild or select packages so IPPL, Catalyst, and ParaView all use one compatible MPI stack. Merely
-changing the launcher does not repair incompatible linked libraries.
-
-
-### The proxy XML is missing
-
-- Ensure `IPPL_CATALYST_OUTPUT_DIR` exists or can be created and is writable.
-- Leave `IPPL_CATALYST_PROXY_OPTION=ON` to generate the file.
-- Use `PRODUCE_ONLY` to generate the proxy without entering the simulation. The adaptor signals the
-  intentional early stop with an `IpplException` containing the generated path.
-
-### Steering controls appear but values do not return
-
-- Enable both live mode and steering.
-- Register enum metadata and struct members before `Initialize()`.
-- Load the generated proxy in the ParaView client before connecting.
-- Keep all registered C++ objects alive.
-- An absent backward result is expected when no steering client is connected. It is unexpected once
-  an active client has changed and submitted a control.
-- ParaView may report that a zero sized array is present, in case of an empty steerable vector (warning is logged once per timestep). If the C++ vector is genuinely empty, this message can be ignored (it will disappear as soon as you add the first array component via. the paraview steering interface).
-
-
-### A channel is empty, stale, or missing in ParaView
-
-- Verify that the label was added to the visualization registry before `Initialize()`.
-- Call `Execute()` after the registered data has been computed.
-- If the algorithm resets the object befor `Execute()` is called, call `rememberNow(label)` immediately after the desired
-  state is produced.
-- Give all custom particle attributes unique names with `set_name()` before `addAttribute()`.
-- Do not register pointers or references to temporary objects.
-- Else Print the contents of the entire conduit node from within the Catalyst Adaptor, to check if channel information appears there.
-
-### No IPPL Catalyst information is printed
-
-All adaptor and script informational messages use level 4. Run with `--info 4` or set
-`IPPL_CATALYST_VERBOSITY=4`. An explicit environment value takes precedence over `--info`.
-ParaView's own plugin-status messages and VTK warnings use a separate logging system.
-
-
-## Known limitations
-
-- A valid Visualization and Steering Registry have to be passed to the CatalystAdaptor for proper initialization. An empty registry is valid and can easily  be generated with the factory method.
-- The default pipeline's live URL is fixed to `localhost:22222`.
-- Default PNG and VTK extractors run every Catalyst execution; extraction frequency is not yet an IPPL runtime option, but can currently be simply controlled and configured by only calling Execute every n'th timestep in your own simulation code.
-- Multi-component vector range widgets depend on capabilities of the chosen ParaView or external Trame client. In different cases, even if a range is specified via the yaml config file, slider widgets might not appear and you have work with simple textfields.
-- Connecting a live ParaView client only after PNG extractors have initialized has caused extractor instability with some ParaView versions. Connect the client before the first Catalyst execution when live mode and PNG extraction are combined.
-- Performance is currently WIP 
-
-
-## Implementation resources
-
-The principal source locations are:
-
-- `src/Stream/InSitu/CatalystAdaptor.h` and `CatalystAdaptor.hpp`: adaptor lifecycle and Conduit
-  publication;
-- `src/Stream/InSitu/CatalystAdaptorSteering.hpp`: steering type handling and write-back;
-- `src/Stream/Registry/VisRegistryRuntime.h`: heterogeneous runtime registry;
-- `src/Stream/InSitu/ProxyWriter.*`: generated ParaView steering proxy and Conduit YAML parsing;
-- `src/Stream/InSitu/catalyst_scripts/pipeline_default.py`: live, steering, and VTK pipeline; and
-- `src/Stream/InSitu/catalyst_scripts/catalyst_extractors/`: default PNG pipelines.
-
-For the underlying Catalyst Python model, see the
-[ParaView Catalyst getting-started guide](https://docs.paraview.org/en/latest/Catalyst/getting_started.html).
-
-
-
-
-
-
-## Known Bugs / Upcoming Fixes 
-
-
-- At present, `IPPL_CATALYST_OUTPUT_DIR` does not redirect PNG or VTK extracts. The optional adaptor
-experiment name is forwarded to the per-channel PNG scripts. The default main VTK pipeline still
-uses its fallback experiment suffix, so select the process working directory accordingly when VTK
-extraction is enabled.
-
-- The optional experiment name currently namespaces PNG output but is not forwarded to the main VTK
-  pipeline.
-- The default vector-field PNG filename does not contain the registry label. Enabling PNG extraction
-  for multiple vector fields can therefore produce colliding filenames; use per-label extractor
-  overrides when those images must be kept separately.
-- `IPPL_CATALYST_OUTPUT_DIR` currently controls proxy output, not PNG or VTK directories.
-
-
-## In development
-
-- Zero copy approaches and device staging.
-- More runtime configurations for more flexibility
-- In transit support
-- Performance improvement and guides
+See the [API reference](../../for-developers/api-reference/index.qmd) for Doxygen and the [ParaView Catalyst guide](https://docs.paraview.org/en/latest/Catalyst/getting_started.html) for the Python workflow.
